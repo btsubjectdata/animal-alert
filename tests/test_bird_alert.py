@@ -1,0 +1,211 @@
+"""Unit tests for the parts that don't need the model or the network.  Run:  python3 -m unittest -v tests/test_bird_alert.py"""
+import io, json, os, shutil, sys, tempfile, unittest, unittest.mock as mock
+from datetime import datetime
+
+TMP = tempfile.mkdtemp()
+os.environ["BIRD_DIR"] = TMP
+os.environ["BIRD_ALERT_ENV"] = f"{TMP}/bird-alert.env"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import bird_alert as b
+
+
+class Clock:
+    def __init__(self): self.t = 1000.0
+    def __call__(self): return self.t
+
+
+def cfg(**over):
+    for k in list(os.environ):
+        if k in b.DEFAULTS or k in b.SECRETS: del os.environ[k]
+    with open(os.environ["BIRD_ALERT_ENV"], "w") as fh:
+        for k, v in over.items(): fh.write(f'{k}="{v}"\n')
+    return b.load_cfg()
+
+
+class LogicTests(unittest.TestCase):
+    def test_two_confirmations_then_cooldown(self):
+        clk = Clock(); L = b.AlertLogic(2, 60, 600, 0.7, now=clk)
+        self.assertFalse(L.verdict(0.9)); clk.t += 4
+        self.assertTrue(L.verdict(0.9), "second verdict inside the window alerts"); clk.t += 4
+        self.assertFalse(L.verdict(0.9)); clk.t += 4
+        self.assertFalse(L.verdict(0.9), "inside cooldown: no re-alert"); clk.t += 600
+        self.assertFalse(L.verdict(0.9)); clk.t += 4
+        self.assertTrue(L.verdict(0.9), "after the cooldown, two fresh confirmations alert again")
+
+    def test_window_expires(self):
+        clk = Clock(); L = b.AlertLogic(2, 60, 600, 0.7, now=clk)
+        L.verdict(0.9); clk.t += 90
+        self.assertFalse(L.verdict(0.9), "a hit older than the window doesn't count"); clk.t += 4
+        self.assertTrue(L.verdict(0.9))
+
+    def test_low_score_clears_and_middling_or_missing_does_not(self):
+        clk = Clock(); L = b.AlertLogic(2, 60, 0, 0.7, now=clk, clear_below=0.2)
+        L.verdict(0.9); L.verdict(0.5); L.verdict(None)
+        self.assertTrue(L.verdict(0.9), "an unsure verdict or an API failure in between keeps the count")
+        L.verdict(0.9); L.verdict(0.1)
+        self.assertFalse(L.verdict(0.9), "a confident 'not a woodpecker' in between resets the count")
+
+    def test_single_confirmation(self):
+        self.assertTrue(b.AlertLogic(1, 60, 600, 0.7, now=Clock()).verdict(0.7))
+
+    def test_feed_watch_says_down_once_and_back_once(self):
+        clk = Clock(); F = b.FeedWatch(600, now=clk)
+        self.assertIsNone(F.update(True)); self.assertIsNone(F.update(False)); clk.t += 300
+        self.assertIsNone(F.update(False)); clk.t += 301
+        self.assertEqual(F.update(False), "down"); clk.t += 500
+        self.assertIsNone(F.update(False))
+        self.assertEqual(F.update(True), "back"); self.assertIsNone(F.update(True))
+        F.update(False); clk.t += 30
+        self.assertIsNone(F.update(True), "a short blip is never mentioned")
+
+
+class ConfigTests(unittest.TestCase):
+    def test_env_file_quotes_comments_and_defaults(self):
+        with open(os.environ["BIRD_ALERT_ENV"], "w") as fh:
+            fh.write('PUSHOVER_TOKEN="tok"   # comment\nCOOLDOWN=120 # two minutes\nexport ALERT_ON="bird"\nSOURCE_URL="rtsp://10.0.0.1:7447/abc?x=1#y"\n')
+        c = b.load_cfg()
+        self.assertEqual((c["PUSHOVER_TOKEN"], c["COOLDOWN"], c["ALERT_ON"]), ("tok", "120", "bird"))
+        self.assertEqual(c["SOURCE_URL"], "rtsp://10.0.0.1:7447/abc?x=1#y")
+        self.assertEqual(c["CONFIRMATIONS"], b.DEFAULTS["CONFIRMATIONS"])
+
+    def test_example_env_has_no_secrets_and_only_known_keys(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        import re
+        for line in open(f"{here}/bird-alert.env.example"):
+            m = re.match(r'^([A-Z0-9_]+)="?([^"#]*)"?', line)
+            if not m: continue
+            self.assertIn(m.group(1), (*b.DEFAULTS, *b.SECRETS), "unknown setting in the example file")
+            if m.group(1) in (*b.SECRETS, "SOURCE_URL"): self.assertEqual(m.group(2).strip(), "", f"{m.group(1)} must be empty in the example")
+
+    def test_safe_url_hides_token_and_login(self):
+        self.assertEqual(b.safe_url("rtsp://192.168.1.1:7447/AbCdEf123456GhIj?enableSrtp"), "rtsp://192.168.1.1:7447/[token]")
+        self.assertNotIn("hunter2", b.safe_url("rtsp://admin:hunter2@192.168.1.20:554/s0"))
+
+    def test_active_hours(self):
+        at = lambda h, m=0: datetime(2026, 5, 1, h, m)
+        self.assertTrue(b.in_active_hours("", at(3)))
+        self.assertTrue(b.in_active_hours("06:00-21:00", at(6))); self.assertTrue(b.in_active_hours("06:00-21:00", at(20, 59)))
+        self.assertFalse(b.in_active_hours("06:00-21:00", at(21))); self.assertFalse(b.in_active_hours("06:00-21:00", at(5, 59)))
+        self.assertTrue(b.in_active_hours("20:00-05:00", at(23))); self.assertFalse(b.in_active_hours("20:00-05:00", at(12)))
+        self.assertTrue(b.in_active_hours("nonsense", at(3)))
+
+    def test_roi(self):
+        self.assertEqual(b.roi_pixels("0,0,1,1", 1920, 1080), (0, 0, 1920, 1080))
+        self.assertEqual(b.roi_pixels("0.25,0.5,0.75,1", 1920, 1080), (480, 540, 1440, 1080))
+        self.assertEqual(b.roi_pixels("garbage", 1920, 1080), (0, 0, 1920, 1080))
+        self.assertEqual(b.roi_pixels("0.5,0.5,0.5,0.5", 1920, 1080), (0, 0, 1920, 1080), "an empty area falls back to the whole frame")
+
+
+class VerdictTests(unittest.TestCase):
+    def test_parse(self):
+        v = b.parse_verdict('Sure:\n{"bird": 0.95, "woodpecker": 0.9, "on_house": true, "species": "downy woodpecker"}')
+        self.assertEqual(v, {"bird": 0.95, "woodpecker": 0.9, "on_house": True, "species": "downy woodpecker"})
+        self.assertIsNone(b.parse_verdict("I can't tell.")); self.assertIsNone(b.parse_verdict("{not json}"))
+        v = b.parse_verdict('{"bird": 0.3, "woodpecker": 0.9, "species": "squirrel"}')
+        self.assertEqual((v["woodpecker"], v["on_house"]), (0.3, False), "woodpecker is capped by bird; missing on_house = False")
+        self.assertEqual(b.parse_verdict('{"bird": "yes", "woodpecker": 7}')["bird"], 0.0)
+
+    def test_score_follows_settings(self):
+        wp = {"bird": 0.95, "woodpecker": 0.9, "on_house": True, "species": "flicker"}
+        sparrow = {"bird": 0.95, "woodpecker": 0.05, "on_house": False, "species": "house sparrow"}
+        cfg()
+        self.assertEqual((b.score(wp), b.score(sparrow), b.score(None)), (0.9, 0.05, 0.0))
+        cfg(ALERT_ON="bird")
+        self.assertEqual(b.score(sparrow), 0.95)
+        cfg(ALERT_ON="bird", REQUIRE_ON_HOUSE="1")
+        self.assertEqual((b.score(sparrow), b.score(wp)), (0.0, 0.95))
+
+    def test_alert_text(self):
+        t, m = b.alert_text({"bird": 0.95, "woodpecker": 0.92, "on_house": True, "species": "downy woodpecker"}, datetime(2026, 5, 1, 14, 5))
+        self.assertEqual(t, "Woodpecker on the house")
+        self.assertEqual(m, "Woodpecker on the house at 2:05 PM (downy woodpecker, 92% sure).")
+        t, m = b.alert_text({"bird": 0.9, "woodpecker": 0.1, "on_house": False, "species": ""}, datetime(2026, 5, 1, 9, 0))
+        self.assertEqual((t, m), ("Bird by the house", "Bird by the house at 9:00 AM (90% sure)."))
+
+    def test_classify_request_and_reply(self):
+        cfg(ANTHROPIC_API_KEY="k", LOCATION_HINT="East Texas")
+        reply = {"content": [{"type": "text", "text": '{"bird": 1, "woodpecker": 0.8, "on_house": true, "species": "red-bellied woodpecker"}'}]}
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())) as uo:
+            v = b.classify(b"crop", frame_jpg=b"frame")
+        self.assertEqual(v["woodpecker"], 0.8)
+        req = uo.call_args[0][0]; body = json.loads(req.data)
+        self.assertEqual([p["type"] for p in body["messages"][0]["content"]], ["image", "image", "text"])
+        self.assertIn("in East Texas", body["messages"][0]["content"][2]["text"])
+        self.assertEqual(req.get_header("X-api-key"), "k")
+
+    def test_classify_without_key_makes_no_call(self):
+        cfg()
+        with mock.patch("urllib.request.urlopen") as uo:
+            self.assertIsNone(b.classify(b"crop")); uo.assert_not_called()
+
+
+class PushTests(unittest.TestCase):
+    def test_fields(self):
+        cfg()
+        fl = b.pushover_fields("t", "m")
+        self.assertEqual(fl["priority"], 1); self.assertNotIn("retry", fl); self.assertNotIn("url", fl)
+        cfg(PUSHOVER_PRIORITY="2", PUSHOVER_RETRY="5", ALERT_URL="https://example.com/cam")
+        fl = b.pushover_fields("t", "m")
+        self.assertEqual((fl["retry"], fl["expire"], fl["url"]), (30, 600, "https://example.com/cam"))
+
+    def test_dry_run_sends_nothing(self):
+        cfg(DRY_RUN="1", PUSHOVER_TOKEN="tok", PUSHOVER_USER="u")
+        with mock.patch("urllib.request.urlopen") as uo:
+            self.assertTrue(b.pushover("t", "m", b"jpg")); uo.assert_not_called()
+
+    def test_recipients_and_admin(self):
+        cfg(PUSHOVER_TOKEN="tok", PUSHOVER_USER="owner, helper", PUSHOVER_ADMIN_USER="admin")
+        ok = lambda: io.BytesIO(b'{"status":1,"request":"r"}')
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: ok()) as uo:
+            self.assertTrue(b.pushover("t", "m", b"JPEGDATA")); body = uo.call_args[0][0].data
+            self.assertIn(b"owner,helper", body); self.assertIn(b"JPEGDATA", body); self.assertNotIn(b"admin", body)
+            self.assertTrue(b.pushover("t", "m", admin=True)); body = uo.call_args[0][0].data
+            self.assertIn(b'name="user"\r\n\r\nadmin', body)
+
+    def test_missing_keys(self):
+        cfg()
+        with mock.patch("urllib.request.urlopen") as uo:
+            self.assertFalse(b.pushover("t", "m")); uo.assert_not_called()
+
+
+class ImageTests(unittest.TestCase):
+    def setUp(self):
+        import numpy as np
+        self.frame = np.random.default_rng(0).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
+
+    def test_small_bird_crop_is_enlarged(self):
+        from PIL import Image
+        im = Image.open(io.BytesIO(b.crop_jpeg(self.frame, (900, 500, 940, 560, 0.5))))
+        self.assertGreaterEqual(max(im.size), 380); self.assertLessEqual(max(im.size), 768)
+
+    def test_alert_picture_and_hits(self):
+        from PIL import Image
+        cfg()
+        pic = b.alert_jpeg(self.frame, (900, 500, 940, 560, 0.5))
+        self.assertEqual(Image.open(io.BytesIO(pic)).size, (1600, 900))
+        v = {"bird": 0.9, "woodpecker": 0.9, "on_house": True, "species": "flicker"}
+        base = b.save_hit(pic, b"crop", (900, 500, 940, 560, 0.5), v, True, True)
+        self.assertTrue(base.endswith("-BIRD")); self.assertTrue(os.path.exists(base + "-frame.jpg"))
+        self.assertEqual(json.load(open(base + ".json"))["verdict"]["species"], "flicker")
+        base = b.save_hit(b"", b"crop", (1, 2, 3, 4, 0.5), None, False, False)
+        self.assertFalse(os.path.exists(base + "-frame.jpg"))
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+class FrameTests(unittest.TestCase):
+    def test_reads_frames_then_reports_end(self):
+        src = b.FrameSource("testsrc=duration=2:size=320x240:rate=5", 5, 160, 120)
+        real = b.subprocess.Popen
+        with mock.patch.object(b.subprocess, "Popen", lambda cmd, **k: real(cmd[:cmd.index("-i")] + ["-f", "lavfi"] + cmd[cmd.index("-i"):], **k)):
+            fr = src.read(timeout=20, retry_wait=0)
+            self.assertEqual(fr.shape, (120, 160, 3)); self.assertGreater(int(fr.max()), 0)
+            got = 1
+            for _ in range(40):
+                if src.read(timeout=5, retry_wait=0) is None: break
+                got += 1
+            self.assertLess(got, 40, "the end of the feed is reported as None")
+        src.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,174 @@
+# Bird Detector
+
+Sends a phone notification (Pushover, iPhone or Android) when a **woodpecker** lands on the side of a house.
+It runs on a small Ubuntu mini PC and watches one camera. Sparrows on the gutter, squirrels and the neighbour's
+cat do not set it off. It can be switched to alert on any bird.
+
+The design follows a feral hog detector that has been running on a farm trap camera: a local wildlife detector
+finds animals, and Claude looks at the picture only when there is something to look at.
+
+## How it decides
+
+```
+camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Claude vision  ──woodpecker?──▶  Pushover
+                           (on the mini PC)              (crop of the animal)            (picture on the phone)
+```
+
+1. **Frames** come straight from the camera's RTSP stream, about one a second. Only the *watch area* you
+   choose (the damaged part of the wall) is examined, at full resolution, so a small bird is still enough pixels.
+2. **MegaDetector v6** (Microsoft's open wildlife detector) runs on the mini PC's CPU and says whether there is
+   an *animal* in the watch area. Nothing leaves the house at this stage.
+3. When there is one, it is **cropped out, enlarged** and sent to **Claude** with the camera view, asking: is it
+   a bird, is it a woodpecker, is it on the house? At most one round every 4 seconds while something is there
+   (every 30 seconds once Claude is sure it is not a woodpecker).
+4. **Two woodpecker verdicts** (70% or more) inside **60 seconds** make one **Pushover notification** with a
+   picture: yellow box around the bird and an enlarged inset. Then a **10 minute cooldown**, so one bird
+   hammering away is one alert, not thirty.
+5. Every classified crop and verdict is kept in `/opt/bird-alert/hits/<date>/` for 30 days, so misses and false
+   alarms can be reviewed and the settings tuned.
+6. If the camera feed disappears for 10 minutes, the **admin** (not the homeowner) gets a note, and another when
+   it comes back.
+
+## What you need
+
+| | |
+|---|---|
+| Mini PC | Any x86 mini PC with **Ubuntu Server 24.04 LTS** (or 22.04), 8 GB RAM, 10 GB free disk, wired Ethernet. Mini PCs usually ship with Windows; Ubuntu has to be installed first. |
+| Camera | A Ubiquiti UniFi camera (or any camera with an RTSP stream) aimed at the wall |
+| Pushover | A Pushover account for each person who gets alerts (one-time app purchase per phone platform after the trial), plus one *application token* |
+| Anthropic API key | For the woodpecker check. A few cents on a busy day. |
+| Tailscale | Free account, for remote access |
+
+## Secrets never go in this repository
+
+This repository is public. It contains **no** keys, tokens, camera addresses or remote-access credentials, and
+none should ever be committed. Everything secret lives in one file on the mini PC,
+`/opt/bird-alert/bird-alert.env` (readable only by the service account). `.gitignore` blocks `*.env`, key files
+and the runtime folders. Tailscale sign-in happens in a browser, so there is nothing to store for it.
+
+## Install
+
+On the mini PC (keyboard and screen, or SSH from the same network):
+
+```bash
+sudo apt-get update && sudo apt-get install -y git
+git clone https://github.com/btsubjectdata/birdalert.git ~/birdalert
+sudo bash ~/birdalert/install.sh
+sudo bash ~/birdalert/remote-access.sh        # remote access, see below
+```
+
+The installer creates a `birdalert` service account, a Python environment in `/opt/bird-alert/venv` (about
+1 GB), downloads the MegaDetector weights, and starts the `bird-alert` service in **dry run** (it detects and
+logs, but sends nothing). Then:
+
+1. `sudo bird edit` and fill in:
+   - `SOURCE_URL` - the camera stream (next section)
+   - `PUSHOVER_TOKEN` - pushover.net → *Create an Application/API Token* (name it "Bird Detector")
+   - `PUSHOVER_USER` - the homeowner's User Key. Several keys separated by commas work, so you can get the
+     alerts too while testing.
+   - `PUSHOVER_ADMIN_USER` - your own User Key, for "camera feed down" notes and snapshots
+   - `ANTHROPIC_API_KEY` - console.anthropic.com → API keys
+2. `sudo bird snapshot push` - grabs one frame and sends it to your phone, with the watch area outlined.
+3. Set `ROI` so the outline covers the wall the bird attacks (see Tuning), and repeat step 2 until it does.
+4. `sudo bird test` - test notification to the alert recipients.
+5. `sudo bird edit`, set `DRY_RUN="0"`. It is live.
+
+### The camera address (UniFi Protect)
+
+In the Protect app or web page: the camera → **Settings** → **Advanced** (called *Streaming* in some versions)
+→ switch on **RTSP** for one quality. *High* is best for small birds if the mini PC keeps up, *Medium* otherwise.
+Protect shows an address like
+
+```
+rtsps://192.168.1.1:7441/AbCdEf123456?enableSrtp
+```
+
+Use the plain form of it: change `rtsps` to `rtsp`, `7441` to `7447`, and drop `?enableSrtp`:
+
+```
+SOURCE_URL="rtsp://192.168.1.1:7447/AbCdEf123456"
+```
+
+The address is the console's (Cloud Key, Dream Machine, NVR), not the camera's. The token is a password; treat
+it like one.
+
+**Moving to the house.** The stand-up camera and the homeowner's camera are different cameras on different
+consoles, so the address changes. At the house: plug the mini PC into his network, enable RTSP on *his* camera in
+*his* Protect, then from home run `sudo bird edit`, paste the new `SOURCE_URL`, and `sudo bird snapshot push` to
+check the view and redo `ROI`. Nothing else changes.
+
+## Remote access
+
+`remote-access.sh` installs **Tailscale** and turns on Tailscale SSH. The mini PC makes an outbound connection
+to your private Tailscale network, so it works behind the homeowner's router with **no port forwarding and no
+changes to his network**, and nothing is reachable from the open internet.
+
+```bash
+sudo bash ~/birdalert/remote-access.sh birdbox      # prints a sign-in link; open it and sign in to YOUR Tailscale account
+```
+
+Then, with Tailscale on your own computer:
+
+```bash
+ssh youruser@birdbox
+```
+
+Do these once, before the box leaves your house:
+
+1. **Tailscale admin console → Machines → birdbox → Disable key expiry.** Otherwise it drops off after about
+   180 days and someone has to visit it.
+2. **BIOS: "Restore on AC power loss" → Power On**, so it boots by itself after a power cut.
+3. Unplug it, plug it back in, and check that `ssh youruser@birdbox` works again without touching it. Try it from
+   a phone hotspot too, which is the same situation as being on someone else's network.
+
+The script also stops the PC from sleeping and turns on automatic security updates.
+
+**Editing code from home.** Either VS Code with the *Remote - SSH* extension pointed at `youruser@birdbox`, or
+change the code in GitHub and run `sudo bird update` on the box, which pulls and restarts.
+
+## Day to day
+
+| Command | What |
+|---|---|
+| `sudo bird` | service state, Tailscale state, counters, last lines of the log |
+| `sudo bird log` | follow the log |
+| `sudo bird hits` | today's detections (crop + verdict per visit, in `/opt/bird-alert/hits/`) |
+| `sudo bird snapshot [push]` | one camera frame with the watch area outlined, saved to `/opt/bird-alert/snapshot.jpg`; `push` sends it to the admin phone |
+| `sudo bird image photo.jpg` | run both stages on one picture |
+| `sudo bird test [0\|1\|2]` | test notification at that priority |
+| `sudo bird edit` | edit the settings and restart |
+| `sudo bird update` | pull the latest code, reinstall, restart |
+
+Log: `/opt/bird-alert/logs/bird-alert.log` (rotated weekly).
+
+## Tuning
+
+All in `/opt/bird-alert/bird-alert.env` (`sudo bird edit`); `bird-alert.env.example` lists every setting.
+
+| Symptom | Change |
+|---|---|
+| Bird is tiny in the picture, gets missed | Tighten `ROI` around the wall. `ROI="0.3,0.2,0.8,0.9"` means from 30% to 80% across and 20% to 90% down. Or `DET_IMGSZ="1280"`. Best of all, zoom or move the camera. |
+| Missed a quick visit | `CONFIRMATIONS="1"` |
+| Alerts for birds in a tree, not on the wall | `REQUIRE_ON_HOUSE="1"`, or tighten `ROI` |
+| Wants to know about every bird | `ALERT_ON="bird"` |
+| False alarms | raise `MIN_CONF` to 0.8; look in `hits/` to see what Claude said |
+| Too many alerts for one visit | raise `COOLDOWN` (seconds) |
+| Needs to be impossible to miss | `PUSHOVER_PRIORITY="2"` repeats until acknowledged and overrides Do Not Disturb |
+| CPU too busy | `DET_IMGSZ="640"` |
+| Night-time insects cause API calls | `ACTIVE_HOURS="06:00-21:00"` (the default in the example file) |
+
+## Tests
+
+```bash
+python3 -m unittest -v tests/test_bird_alert.py
+```
+
+Covers the confirm/cooldown logic, feed-down notices, settings parsing, the watch area and active hours, Claude
+reply parsing, the Pushover payload, pictures and ffmpeg frame reading. They need only `numpy` and `pillow`. The
+detector model and the two online services are exercised on the box by `install.sh`, `bird image` and `bird test`.
+
+## Ideas for later
+
+- Listen for drumming on the camera's microphone as a second trigger.
+- Train a small local woodpecker classifier on the saved crops, so no picture leaves the house.
+- Trigger a deterrent (sound, sprinkler valve) on a smart plug when a woodpecker is confirmed.

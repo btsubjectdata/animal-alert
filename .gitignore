@@ -1,0 +1,14 @@
+# runtime files and secrets (never commit)
+*.env
+!bird-alert.env.example
+hits/
+models/
+venv/
+snapshot.jpg
+state.json
+__pycache__/
+*.pyc
+# keys of any kind
+*.pem
+*.key
+id_*

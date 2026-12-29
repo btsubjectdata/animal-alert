@@ -1,0 +1,26 @@
+#!/bin/bash
+# Bird alert helper.  sudo bird                  status
+#                     sudo bird test [p]         send a test push (priority p, default 0; 2 = emergency)
+#                     sudo bird snapshot [push]  save one camera frame with the watch area outlined (push = send it to the admin phone)
+#                     sudo bird image F          run the detector + classifier on one picture
+#                     sudo bird log              follow the log
+#                     sudo bird hits             list today's detections
+#                     sudo bird edit             edit the settings, then restart
+#                     sudo bird update           pull the latest code, reinstall and restart
+D=/opt/bird-alert; PY="$D/venv/bin/python"; S="$D/app/bird_alert.py"
+run() { sudo -u birdalert env HOME="$D" TORCH_HOME="$D/models" YOLO_CONFIG_DIR="$D/models" "$PY" "$S" "$@"; }
+case "${1:-status}" in
+  test)     run --test-push "${2:-0}" ;;
+  snapshot) run --snapshot ${2:+"$2"} ;;
+  image)    run --image "$2" ;;
+  log)      tail -f "$D/logs/bird-alert.log" ;;
+  hits)     ls -1 "$D/hits/$(date +%Y%m%d)" 2>/dev/null | grep '\.json$' | sed 's/\.json$//' || echo "no detections today" ;;
+  edit)     "${EDITOR:-nano}" "$D/bird-alert.env" && systemctl restart bird-alert && echo "restarted" ;;
+  update)   SRC="$(cat "$D/source-path" 2>/dev/null)"
+            [ -d "$SRC/.git" ] || { echo "Don't know where the git clone is. Run install.sh from the clone once."; exit 1; }
+            sudo -u "$(stat -c %U "$SRC")" git -C "$SRC" pull --ff-only && bash "$SRC/install.sh" --quick ;;
+  *)        printf "%-12s %s\n" bird-alert "$(systemctl is-active bird-alert)"
+            command -v tailscale >/dev/null && printf "%-12s %s\n" tailscale "$(tailscale status --peers=false 2>/dev/null | head -1 || echo 'not connected')"
+            run --status | sed -E 's/"last_verdict": \{[^}]*\}/"last_verdict": {...}/'
+            echo; tail -5 "$D/logs/bird-alert.log" ;;
+esac
