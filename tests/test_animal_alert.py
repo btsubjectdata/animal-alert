@@ -1,12 +1,12 @@
-"""Unit tests for the parts that don't need the model or the network.  Run:  python3 -m unittest -v tests/test_bird_alert.py"""
+"""Unit tests for the parts that don't need the model or the network.  Run:  python3 -m unittest -v tests/test_animal_alert.py"""
 import io, json, os, shutil, sys, tempfile, unittest, unittest.mock as mock
 from datetime import datetime
 
 TMP = tempfile.mkdtemp()
-os.environ["BIRD_DIR"] = TMP
-os.environ["BIRD_ALERT_ENV"] = f"{TMP}/bird-alert.env"
+os.environ["ANIMAL_DIR"] = TMP
+os.environ["ANIMAL_ALERT_ENV"] = f"{TMP}/animal-alert.env"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import bird_alert as b
+import animal_alert as b
 
 
 class Clock:
@@ -17,7 +17,7 @@ class Clock:
 def cfg(**over):
     for k in list(os.environ):
         if k in b.DEFAULTS or k in b.SECRETS: del os.environ[k]
-    with open(os.environ["BIRD_ALERT_ENV"], "w") as fh:
+    with open(os.environ["ANIMAL_ALERT_ENV"], "w") as fh:
         for k, v in over.items(): fh.write(f'{k}="{v}"\n')
     return b.load_cfg()
 
@@ -61,7 +61,7 @@ class LogicTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_env_file_quotes_comments_and_defaults(self):
-        with open(os.environ["BIRD_ALERT_ENV"], "w") as fh:
+        with open(os.environ["ANIMAL_ALERT_ENV"], "w") as fh:
             fh.write('PUSHOVER_TOKEN="tok"   # comment\nCOOLDOWN=120 # two minutes\nexport TARGET="bird"\nSOURCE_URL="rtsp://10.0.0.1:7447/abc?x=1#y"\n')
         c = b.load_cfg()
         self.assertEqual((c["PUSHOVER_TOKEN"], c["COOLDOWN"], c["TARGET"]), ("tok", "120", "bird"))
@@ -71,7 +71,7 @@ class ConfigTests(unittest.TestCase):
     def test_example_env_has_no_secrets_and_only_known_keys(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         import re
-        for line in open(f"{here}/bird-alert.env.example"):
+        for line in open(f"{here}/animal-alert.env.example"):
             m = re.match(r'^([A-Z0-9_]+)="?([^"#]*)"?', line)
             if not m: continue
             self.assertIn(m.group(1), (*b.DEFAULTS, *b.SECRETS), "unknown setting in the example file")
@@ -275,27 +275,27 @@ class DetectorLockTests(unittest.TestCase):
 
 
 class CameraTests(unittest.TestCase):
-    """A second camera is the same program started with BIRD_CAMERA=NAME."""
+    """A second camera is the same program started with ANIMAL_CAMERA=NAME."""
     def test_extra_camera_overlays_main_settings_and_keeps_its_own_files(self):
         import subprocess, textwrap
         d = tempfile.mkdtemp(); os.makedirs(f"{d}/cameras")
-        with open(f"{d}/bird-alert.env", "w") as fh:
+        with open(f"{d}/animal-alert.env", "w") as fh:
             fh.write('PUSHOVER_TOKEN="tok"\nSOURCE_URL="rtsp://one"\nROI="0.5,0,1,1"\nTARGET="bird"\nCOOLDOWN="99"\n')
         with open(f"{d}/cameras/garage.env", "w") as fh:
             fh.write('SOURCE_URL="rtsp://two"\nTARGET="squirrel"\n')
         code = textwrap.dedent("""
-            import json, bird_alert as b
+            import json, animal_alert as b
             c = b.load_cfg()
             print(json.dumps([c["SOURCE_URL"], c["ROI"], c["TARGET"], c["COOLDOWN"], c["PUSHOVER_TOKEN"], c["CAMERA_NAME"], b.HITS, b.STATE, b.SNAPSHOT]))
         """)
         env = {k: v for k, v in os.environ.items() if k not in b.DEFAULTS and k not in b.SECRETS}
-        env.update(BIRD_DIR=d, BIRD_ALERT_ENV=f"{d}/bird-alert.env", BIRD_CAMERA="garage",
+        env.update(ANIMAL_DIR=d, ANIMAL_ALERT_ENV=f"{d}/animal-alert.env", ANIMAL_CAMERA="garage",
                    PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         out = json.loads(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout)
         self.assertEqual(out[:6], ["rtsp://two", "0,0,1,1", "squirrel", "99", "tok", "garage"],
                          "own stream and target, shared keys and timings, and never the first camera's watch area")
         self.assertEqual(out[6:], [f"{d}/hits/garage", f"{d}/state-garage.json", f"{d}/snapshot-garage.jpg"])
-        env["BIRD_CAMERA"] = "new"   # a camera with no file yet must not fall back to the first camera's stream
+        env["ANIMAL_CAMERA"] = "new"   # a camera with no file yet must not fall back to the first camera's stream
         out = json.loads(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout)
         self.assertEqual(out[0], "")
 

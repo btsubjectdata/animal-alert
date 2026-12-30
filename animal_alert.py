@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Animal alert (runs as bird-alert.service on a stand-alone Ubuntu mini PC).
+"""Animal alert (runs as animal-alert.service on a stand-alone Ubuntu mini PC).
 
 Watches one camera and sends a Pushover notification when the animal named in TARGET shows up: "woodpecker"
 (the default, for a bird drilling holes in house siding), "bird", "squirrel", "raccoon" ... Stand-alone:
@@ -13,24 +13,24 @@ Two stages, so it is cheap and quiet:
 Two matching verdicts inside a short window = alert. Then a cooldown, so one animal hanging around for ten
 minutes is one alert, not thirty. Every classified crop and verdict is kept in hits/ for tuning.
 
-Settings: /opt/bird-alert/bird-alert.env   State: /opt/bird-alert/state.json
+Settings: /opt/animal-alert/animal-alert.env   State: /opt/animal-alert/state.json
 Secrets (Pushover, Anthropic key, the camera's RTSP token) are never printed or logged.
 
-CLI:  bird_alert.py                    run the service
-      bird_alert.py --test-push [p]    send a test notification (priority p, default 0) and exit
-      bird_alert.py --snapshot [push]  save one frame (watch area outlined) to snapshot.jpg; "push" also sends it
-      bird_alert.py --image FILE       run both stages on one image (jpg/png) and print the verdict
-      bird_alert.py --status           print state.json
+CLI:  animal_alert.py                    run the service
+      animal_alert.py --test-push [p]    send a test notification (priority p, default 0) and exit
+      animal_alert.py --snapshot [push]  save one frame (watch area outlined) to snapshot.jpg; "push" also sends it
+      animal_alert.py --image FILE       run both stages on one image (jpg/png) and print the verdict
+      animal_alert.py --status           print state.json
 """
 import base64, io, json, os, re, subprocess, sys, threading, time, uuid, urllib.request, urllib.error
 from collections import deque
 from datetime import datetime, timezone
 
-D = os.environ.get("BIRD_DIR", "/opt/bird-alert")
-ENV_FILE = os.environ.get("BIRD_ALERT_ENV", f"{D}/bird-alert.env")
-# Extra cameras: each runs as its own service (bird-alert@NAME) with BIRD_CAMERA=NAME. It reads the main settings
+D = os.environ.get("ANIMAL_DIR", "/opt/animal-alert")
+ENV_FILE = os.environ.get("ANIMAL_ALERT_ENV", f"{D}/animal-alert.env")
+# Extra cameras: each runs as its own service (animal-alert@NAME) with ANIMAL_CAMERA=NAME. It reads the main settings
 # file first and then cameras/NAME.env on top, so a camera file only holds what differs (SOURCE_URL, ROI, TARGET ...).
-CAM = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("BIRD_CAMERA", ""))
+CAM = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("ANIMAL_CAMERA", ""))
 CAM_ENV = f"{D}/cameras/{CAM}.env" if CAM else ""
 HITS = f"{D}/hits/{CAM}" if CAM else f"{D}/hits"
 STATE = f"{D}/state-{CAM}.json" if CAM else f"{D}/state.json"
@@ -265,7 +265,7 @@ def crop_jpeg(frame, box, pad=0.6, min_side=384, max_side=768, quality=88):
     b = io.BytesIO(); im.save(b, "JPEG", quality=quality); return b.getvalue()
 
 def alert_jpeg(frame, box, quality=82):
-    """The notification picture: the watch area with a yellow box around the bird and an enlarged inset of it."""
+    """The notification picture: the watch area with a yellow box around the animal and an enlarged inset of it."""
     from PIL import Image, ImageDraw
     im = Image.fromarray(frame).convert("RGB"); d = ImageDraw.Draw(im); w, h = im.size
     x1, y1, x2, y2 = [int(v) for v in box[:4]]
@@ -276,7 +276,7 @@ def alert_jpeg(frame, box, quality=82):
         crop = im.crop((max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad)))
         side = int(min(w, h) * 0.45); k = min(side / crop.width, side / crop.height)
         crop = crop.resize((max(1, int(crop.width * k)), max(1, int(crop.height * k))), Image.LANCZOS)
-        # put the inset in whichever top corner is further from the bird
+        # put the inset in whichever top corner is further from the animal
         ix = 12 if (x1 + x2) / 2 > w / 2 else w - crop.width - 12
         d.rectangle([ix - 4, 8, ix + crop.width + 4, 12 + crop.height + 4], fill=(0, 0, 0), outline=(255, 210, 0), width=3)
         im.paste(crop, (ix, 12))
@@ -391,7 +391,7 @@ def score(v):
     return v["match"]
 
 # ---------- pushover ----------
-def _multipart(fields, file_field=None, file_bytes=None, filename="bird.jpg"):
+def _multipart(fields, file_field=None, file_bytes=None, filename="animal.jpg"):
     b = uuid.uuid4().hex; out = b""
     for k, v in fields.items():
         out += f"--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
