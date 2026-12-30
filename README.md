@@ -27,6 +27,8 @@ camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Cl
    When the answer is yes, a larger Claude model is asked the same question as a **second opinion**, and its
    answer stands. (The small model sometimes sees a bird in a dead leaf; the larger one does not, and it is only
    asked on would-be alerts.)
+   When the answer is "nothing there" (the detector likes picnic tables), that exact spot is skipped for the next
+   ten minutes, so a false trigger costs one question, not one every few seconds.
 4. **Two matching verdicts** (85% or more) inside **60 seconds** make one **Pushover notification** with a
    picture: yellow box around the bird and an enlarged inset. Then a **10 minute cooldown**, so one bird
    hammering away is one alert, not thirty.

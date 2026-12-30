@@ -49,6 +49,7 @@ DEFAULTS = {
     "DET_MIN_CONF": "0.2",           # MegaDetector animal confidence to bother classifying
     "DET_MIN_AREA": "0.0005",        # ignore things smaller than this fraction of the watch area (insects)
     "DET_MAX_AREA": "0.2",           # ... and bigger than this fraction (people, dogs, cars); a bird on a wall is small
+    "IGNORE_SAME_SPOT": "600",       # after Claude says "nothing there", skip that same spot for this many seconds (0 = off)
     "CLASSIFY_EVERY": "4",           # seconds between Claude calls while an animal stays in frame
     "CLASSIFY_EVERY_CALM": "30",     # ... after a confident "not what we are looking for" (squirrel on the gutter)
     "ALERT_TZ": "America/Chicago",   # time zone for messages, logs and hit file names
@@ -450,6 +451,28 @@ class AlertLogic:
         if len(self.hits) < self.n or t - self.last_alert < self.cooldown: return False
         self.last_alert = t; self.hits.clear(); return True
 
+def iou(a, b):
+    """How much two boxes overlap, 0..1."""
+    w = min(a[2], b[2]) - max(a[0], b[0]); h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0: return 0.0
+    inter = w * h
+    return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
+
+class SpotMemory:
+    """Remembers places where the classifier just said "nothing there" (a picnic table the detector keeps
+    flagging), so the same box is not sent again every few seconds. A real animal arriving at that place makes a
+    box of a different size or position, which does not match and is sent as usual."""
+    def __init__(self, seconds, now=time.time, overlap=0.6):
+        self.seconds, self.now, self.overlap = seconds, now, overlap; self.spots = []
+
+    def reject(self, box):
+        if self.seconds > 0: self.spots.append((tuple(box[:4]), self.now() + self.seconds))
+
+    def fresh(self, boxes):
+        """The boxes that are not a recently rejected spot."""
+        t = self.now(); self.spots = [s for s in self.spots if s[1] > t]
+        return [b for b in boxes if all(iou(b, s[0]) < self.overlap for s in self.spots)]
+
 class FeedWatch:
     """Says "down" once when the feed has been gone for `after` seconds, and "back" once when it returns."""
     def __init__(self, after, now=time.time):
@@ -514,7 +537,7 @@ def run():
                "last_alert": st.get("last_alert"), "last_animal": st.get("last_animal"), "last_verdict": None})
     logic = AlertLogic(i("CONFIRMATIONS"), f("CONFIRM_WINDOW"), f("COOLDOWN"), f("MIN_CONF"), clear_below=f("CLEAR_BELOW"))
     if st.get("last_alert_ts"): logic.last_alert = float(st["last_alert_ts"])  # keep cooldown across restarts
-    feed = FeedWatch(f("FEED_DOWN_MIN") * 60)
+    feed = FeedWatch(f("FEED_DOWN_MIN") * 60); spots = SpotMemory(f("IGNORE_SAME_SPOT"))
     det = Detector(CFG["DET_MODEL"], i("DET_IMGSZ")); det.load()
     src = FrameSource(CFG["SOURCE_URL"], f("FPS"), i("FRAME_W"), i("FRAME_H")); src.start()
     rx1, ry1, rx2, ry2 = roi_pixels(CFG["ROI"], src.w, src.h)
@@ -546,6 +569,8 @@ def run():
         boxes = [b for b in boxes if b[4] >= f("DET_MIN_CONF") and min_area <= (b[2] - b[0]) * (b[3] - b[1]) <= max_area]
         if not boxes: every = f("CLASSIFY_EVERY"); continue   # nothing there: the next visitor gets the fast cadence
         st["animal_frames"] += 1; st["last_animal"] = datetime.now().isoformat(timespec="seconds")
+        boxes = spots.fresh(boxes)
+        if not boxes: continue   # only places Claude has just called empty
         if now - last_classify < every or now < api_pause_until: continue
         last_classify = now
         have_key = bool(CFG.get("ANTHROPIC_API_KEY"))
@@ -556,6 +581,7 @@ def run():
             crop = crop_jpeg(frame, box)
             v, calls = judge(crop, frame_jpeg(frame, max_side=1024, quality=70)) if have_key else (None, 0)
             st["classified"] += calls
+            if v and score(v) <= f("CLEAR_BELOW"): spots.reject(box)
             if best is None or score(v) > score(best[2]): best = (box, crop, v)
             if not have_key or score(v) >= f("MIN_CONF"): break
         box, crop, v = best

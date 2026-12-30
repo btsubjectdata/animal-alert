@@ -59,6 +59,24 @@ class LogicTests(unittest.TestCase):
         self.assertIsNone(F.update(True), "a short blip is never mentioned")
 
 
+class SpotTests(unittest.TestCase):
+    def test_iou(self):
+        self.assertEqual(b.iou((0, 0, 10, 10), (0, 0, 10, 10)), 1.0)
+        self.assertEqual(b.iou((0, 0, 10, 10), (20, 20, 30, 30)), 0.0)
+        self.assertAlmostEqual(b.iou((0, 0, 10, 10), (5, 0, 15, 10)), 1 / 3)
+
+    def test_rejected_spot_is_skipped_until_it_expires_but_a_new_box_there_is_not(self):
+        clk = Clock(); S = b.SpotMemory(600, now=clk)
+        table = (1490, 697, 1750, 886, 0.3); same = (1495, 700, 1748, 880, 0.42); bird_on_it = (1600, 700, 1640, 740, 0.5)
+        self.assertEqual(S.fresh([table]), [table])
+        S.reject(table)
+        self.assertEqual(S.fresh([same, bird_on_it]), [bird_on_it], "the table is skipped; a bird landing on it is not")
+        clk.t += 601
+        self.assertEqual(S.fresh([same]), [same], "after ten minutes the spot gets one fresh look")
+        off = b.SpotMemory(0, now=clk); off.reject(table)
+        self.assertEqual(off.fresh([same]), [same])
+
+
 class ConfigTests(unittest.TestCase):
     def test_env_file_quotes_comments_and_defaults(self):
         with open(os.environ["ANIMAL_ALERT_ENV"], "w") as fh:
