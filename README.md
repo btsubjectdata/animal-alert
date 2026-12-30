@@ -17,7 +17,9 @@ camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Cl
 1. **Frames** come straight from the camera's RTSP stream, about one a second. Only the *watch area* you
    choose (the damaged part of the wall) is examined, at full resolution, so a small bird is still enough pixels.
 2. **MegaDetector v6** (Microsoft's open wildlife detector) runs on the mini PC's CPU and says whether there is
-   an *animal* in the watch area. Nothing leaves the house at this stage.
+   something animal-like in the watch area. Its animal/person/vehicle label is ignored, because it often mislabels
+   a clinging woodpecker; anything too big to be a bird (`DET_MAX_AREA`) is skipped. Nothing leaves the house at
+   this stage.
 3. When there is one, it is **cropped out, enlarged** and sent to **Claude** with the camera view, asking: is it
    a bird, is it a woodpecker, is it on the house? At most one round every 4 seconds while something is there
    (every 30 seconds once Claude is sure it is not a woodpecker).

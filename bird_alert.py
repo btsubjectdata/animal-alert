@@ -42,6 +42,7 @@ DEFAULTS = {
     "DET_IMGSZ": "960",              # inference size; 640 is ~2x faster, 1280 finds smaller birds
     "DET_MIN_CONF": "0.2",           # MegaDetector animal confidence to bother classifying
     "DET_MIN_AREA": "0.0005",        # ignore things smaller than this fraction of the watch area (insects)
+    "DET_MAX_AREA": "0.2",           # ... and bigger than this fraction (people, dogs, cars); a bird on a wall is small
     "CLASSIFY_EVERY": "4",           # seconds between Claude calls while an animal stays in frame
     "CLASSIFY_EVERY_CALM": "30",     # ... after a confident "not what we are looking for" (squirrel on the gutter)
     "ALERT_TZ": "America/Chicago",   # time zone for messages, logs and hit file names
@@ -199,7 +200,9 @@ def weights_path(version):
     return p
 
 class Detector:
-    """MegaDetector v6 via Ultralytics. Returns [(x1,y1,x2,y2,conf), ...] for animals only (class 0)."""
+    """MegaDetector v6 via Ultralytics. Returns [(x1,y1,x2,y2,conf), ...] for every class it finds (animal,
+    person, vehicle): on real photos it often labels a clinging woodpecker "person" or "vehicle", so the class
+    is ignored and Claude decides what the thing is. DET_MAX_AREA keeps actual people and cars out."""
     def __init__(self, version, imgsz=960):
         self.version, self.imgsz, self.m = version, imgsz, None
 
@@ -216,9 +219,8 @@ class Detector:
         r = self.m.predict(frame[:, :, ::-1], imgsz=self.imgsz, conf=0.1, device="cpu", verbose=False)[0]
         out = []
         if r.boxes is None or len(r.boxes) == 0: return out
-        xyxy, conf, cls = r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist()
+        xyxy, conf = r.boxes.xyxy.tolist(), r.boxes.conf.tolist()
         for k in range(len(xyxy)):
-            if int(cls[k]) != 0: continue   # MegaDetector classes: 0 animal, 1 person, 2 vehicle
             out.append((*[float(v) for v in xyxy[k]], float(conf[k])))
         return out
 
@@ -448,7 +450,8 @@ def run():
     det = Detector(CFG["DET_MODEL"], i("DET_IMGSZ")); det.load()
     src = FrameSource(CFG["SOURCE_URL"], f("FPS"), i("FRAME_W"), i("FRAME_H")); src.start()
     rx1, ry1, rx2, ry2 = roi_pixels(CFG["ROI"], src.w, src.h)
-    min_area = f("DET_MIN_AREA") * (rx2 - rx1) * (ry2 - ry1)
+    roi_area = (rx2 - rx1) * (ry2 - ry1)
+    min_area = f("DET_MIN_AREA") * roi_area; max_area = f("DET_MAX_AREA") * roi_area
     last_classify = 0.0; last_state = 0.0; last_prune = 0.0; api_fail = 0; api_pause_until = 0.0; every = f("CLASSIFY_EVERY")
     if not CFG.get("ANTHROPIC_API_KEY"): log("no ANTHROPIC_API_KEY yet: animals are detected and saved, but not classified")
     log(f"watching for {CFG['ALERT_ON']}s: watch area {rx2 - rx1}x{ry2 - ry1} px, confirm {CFG['CONFIRMATIONS']}x in "
@@ -472,7 +475,7 @@ def run():
         try: boxes = det.animals(frame)
         except Exception as e:
             log(f"detector error: {e}"); time.sleep(2); continue
-        boxes = [b for b in boxes if b[4] >= f("DET_MIN_CONF") and (b[2] - b[0]) * (b[3] - b[1]) >= min_area]
+        boxes = [b for b in boxes if b[4] >= f("DET_MIN_CONF") and min_area <= (b[2] - b[0]) * (b[3] - b[1]) <= max_area]
         if not boxes: every = f("CLASSIFY_EVERY"); continue   # nothing there: the next visitor gets the fast cadence
         st["animal_frames"] += 1; st["last_animal"] = datetime.now().isoformat(timespec="seconds")
         if now - last_classify < every or now < api_pause_until: continue
