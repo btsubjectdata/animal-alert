@@ -9,6 +9,7 @@ Group=birdalert
 Environment=HOME=/opt/bird-alert
 Environment=TORCH_HOME=/opt/bird-alert/models
 Environment=YOLO_CONFIG_DIR=/opt/bird-alert/models
+Environment=OMP_WAIT_POLICY=PASSIVE
 WorkingDirectory=/opt/bird-alert/app
 ExecStart=/opt/bird-alert/venv/bin/python /opt/bird-alert/app/bird_alert.py
 Restart=always

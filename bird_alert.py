@@ -219,7 +219,7 @@ class Detector:
     person, vehicle): on real photos it often labels a clinging woodpecker "person" or "vehicle", so the class
     is ignored and Claude decides what the thing is. DET_MAX_AREA keeps actual people and cars out."""
     def __init__(self, version, imgsz=960):
-        self.version, self.imgsz, self.m = version, imgsz, None
+        self.version, self.imgsz, self.m, self.lock = version, imgsz, None, None
 
     def load(self):
         import torch
@@ -230,8 +230,19 @@ class Detector:
 
     def animals(self, frame):
         if self.m is None: self.load()
-        # Ultralytics treats numpy input as BGR (OpenCV convention); our frames are RGB.
-        r = self.m.predict(frame[:, :, ::-1], imgsz=self.imgsz, conf=0.1, device="cpu", verbose=False)[0]
+        # Each camera is its own process with its own copy of the model. Two models computing at the same moment
+        # fight over the CPU cores and both crawl (measured: 0.08 s alone, ~1 s each together), so they take turns:
+        # a file lock lets one camera at a time use the detector, which takes about a tenth of a second.
+        import fcntl
+        if self.lock is None:
+            try: self.lock = open(f"{D}/detector.lock", "a")
+            except Exception: self.lock = False
+        if self.lock: fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try:
+            # Ultralytics treats numpy input as BGR (OpenCV convention); our frames are RGB.
+            r = self.m.predict(frame[:, :, ::-1], imgsz=self.imgsz, conf=0.1, device="cpu", verbose=False)[0]
+        finally:
+            if self.lock: fcntl.flock(self.lock, fcntl.LOCK_UN)
         out = []
         if r.boxes is None or len(r.boxes) == 0: return out
         xyxy, conf = r.boxes.xyxy.tolist(), r.boxes.conf.tolist()
@@ -478,6 +489,7 @@ def run():
     while not need_source(): time.sleep(60); load_cfg()
     os.makedirs(HITS, exist_ok=True)
     st = load_json(STATE, {}) or {}
+    st.pop("birds", None)   # counter name from an earlier version
     st.update({"started": datetime.now(timezone.utc).isoformat(), "frames": 0, "animal_frames": 0,
                "classified": 0, "target": target(), "matches": st.get("matches", 0), "alerts": st.get("alerts", 0),
                "last_alert": st.get("last_alert"), "last_animal": st.get("last_animal"), "last_verdict": None})

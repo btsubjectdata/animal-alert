@@ -229,6 +229,26 @@ class ImageTests(unittest.TestCase):
         self.assertFalse(os.path.exists(base + "-frame.jpg"))
 
 
+class DetectorLockTests(unittest.TestCase):
+    def test_detector_runs_under_the_shared_lock_and_releases_it(self):
+        import fcntl, numpy as np
+        d = b.Detector("x"); seen = {}
+        class Boxes:
+            xyxy = np.array([[1.0, 2.0, 3.0, 4.0]]); conf = np.array([0.5])
+            def __len__(self): return 1
+        class R: boxes = Boxes()
+        class M:
+            def predict(self, *a, **k):
+                with open(f"{b.D}/detector.lock", "a") as other:   # a second camera could not take the lock right now
+                    try: fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB); seen["held"] = False
+                    except OSError: seen["held"] = True
+                return [R()]
+        d.m = M()
+        self.assertEqual(d.animals(np.zeros((8, 8, 3), dtype=np.uint8)), [(1.0, 2.0, 3.0, 4.0, 0.5)])
+        self.assertTrue(seen["held"])
+        with open(f"{b.D}/detector.lock", "a") as other: fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 class CameraTests(unittest.TestCase):
     """A second camera is the same program started with BIRD_CAMERA=NAME."""
     def test_extra_camera_overlays_main_settings_and_keeps_its_own_files(self):

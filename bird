@@ -60,7 +60,7 @@ CAMENV
                       echo "Camera '$N' added. Next:  sudo bird -c $N edit   (set SOURCE_URL), then  sudo bird -c $N snapshot push" ;;
               remove) [ -f "$D/cameras/$N.env" ] || { echo "No camera named '$N'."; exit 1; }
                       systemctl disable -q --now "bird-alert@$N"; mv "$D/cameras/$N.env" "$D/cameras/$N.env.removed"
-                      echo "Camera '$N' stopped. Its settings were kept as $D/cameras/$N.env.removed and its pictures in $D/hits/$N." ;;
+                      echo "Camera '$N' stopped. Kept: settings in $D/cameras/$N.env.removed (holds the stream address), pictures in $D/hits/$N, log in $D/logs/bird-alert-$N.log." ;;
               *)      echo "main (bird-alert): $(systemctl is-active bird-alert)"
                       for c in $(cams); do echo "$c (bird-alert@$c): $(systemctl is-active "bird-alert@$c")"; done ;;
             esac ;;

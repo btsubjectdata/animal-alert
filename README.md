@@ -66,8 +66,8 @@ sudo bird camera remove garage
 An extra camera uses the keys, recipients and timings from the main file and overrides only what its own file
 sets, so each camera can have its own watch area and even its own target animal. Alerts name the camera. Put
 `-c NAME` in front of any `bird` command (`log`, `hits`, `test`, `target`, `image`) to aim it at that camera.
-Each camera costs about one CPU core for 4K video decoding plus roughly 1 GB of memory, so a small mini PC handles
-three or four.
+Each camera costs about half a CPU core for 4K video decoding plus roughly 1 GB of memory. The cameras take turns
+using the detector (about a tenth of a second per frame), so a small mini PC handles three or four.
 
 ## What you need
 
