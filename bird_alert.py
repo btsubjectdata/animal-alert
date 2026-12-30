@@ -53,6 +53,7 @@ DEFAULTS = {
     "CLASSIFY_EVERY_CALM": "30",     # ... after a confident "not what we are looking for" (squirrel on the gutter)
     "ALERT_TZ": "America/Chicago",   # time zone for messages, logs and hit file names
     "CLAUDE_MODEL": "claude-haiku-5-5",
+    "CONFIRM_MODEL": "claude-sonnet-5-6",   # second opinion before an alert counts; empty = trust the first answer
     "TARGET": "woodpecker",          # what to alert on, in plain words; several separated by commas: "woodpecker, squirrel"
     "TARGET_HINT": "",               # optional extra description to help tell it apart, e.g. "grey squirrel, bushy tail"
     "SCENE": "the outside wall of a house",   # what the camera is looking at, in plain words
@@ -349,7 +350,9 @@ def classify(jpeg, model=None, api_key=None, frame_jpg=None):
     if not api_key: log("no ANTHROPIC_API_KEY; cannot classify"); return None
     img = lambda b: {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(b).decode()}}
     content = ([img(frame_jpg)] if frame_jpg else []) + [img(jpeg), {"type": "text", "text": build_prompt()}]
-    body = {"model": model, "max_tokens": 400, "thinking": {"type": "disabled"},   # a yes/no needs no deliberation
+    think = ({"thinking": {"type": "disabled"}} if "haiku" in model      # a yes/no needs no deliberation
+             else {"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}})   # Sonnet/Opus refuse "disabled"
+    body = {"model": model, "max_tokens": 400 if "haiku" in model else 2000, **think,
             "messages": [{"role": "user", "content": content}]}
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", json.dumps(body).encode(),
                                  {"content-type": "application/json", "x-api-key": api_key,
@@ -367,6 +370,19 @@ def classify(jpeg, model=None, api_key=None, frame_jpg=None):
     if v is None:
         log(f"claude gave no usable json: {text[:120]!r} stop={res.get('stop_reason')} usage={res.get('usage')}")
     return v
+
+def judge(crop, frame_jpg=None):
+    """The full verdict on one crop: the everyday model first, and when it says "yes, that's it", a second opinion
+    from CONFIRM_MODEL, whose answer then stands. The small model sometimes sees a bird in a dead leaf; the bigger
+    one does not, and it is only asked on would-be alerts. Returns (verdict or None, number of API calls made)."""
+    v = classify(crop, frame_jpg=frame_jpg)
+    second = (CFG.get("CONFIRM_MODEL") or "").strip()
+    if not v or not second or second == CFG["CLAUDE_MODEL"] or score(v) < f("MIN_CONF"): return v, 1
+    v2 = classify(crop, model=second, frame_jpg=frame_jpg)
+    if v2 is None: log("second opinion unavailable; keeping the first answer"); return v, 2
+    if score(v2) < f("MIN_CONF"): log(f"second opinion overruled {v['what']!r} match={v['match']:.2f} -> {v2['what']!r} match={v2['match']:.2f}")
+    v2["first_match"] = v["match"]
+    return v2, 2
 
 def score(v):
     """How sure we are that this is the thing to alert on (0 when there is no verdict)."""
@@ -538,8 +554,8 @@ def run():
         best = None
         for box in sorted(boxes, key=lambda b: -b[4])[:3]:
             crop = crop_jpeg(frame, box)
-            v = classify(crop, frame_jpg=frame_jpeg(frame, max_side=1024, quality=70)) if have_key else None
-            if have_key: st["classified"] += 1
+            v, calls = judge(crop, frame_jpeg(frame, max_side=1024, quality=70)) if have_key else (None, 0)
+            st["classified"] += calls
             if best is None or score(v) > score(best[2]): best = (box, crop, v)
             if not have_key or score(v) >= f("MIN_CONF"): break
         box, crop, v = best
@@ -593,7 +609,7 @@ def test_image(path):
     boxes = det.animals(frame)
     print(f"animals found: {len(boxes)}")
     for b in boxes:
-        v = classify(crop_jpeg(frame, b), frame_jpg=frame_jpeg(frame, max_side=1024, quality=70))
+        v, _ = judge(crop_jpeg(frame, b), frame_jpeg(frame, max_side=1024, quality=70))
         print(f"  box {[round(x) for x in b[:4]]} det={b[4]:.2f} -> {v}  score={score(v):.2f}")
 
 def main(argv):

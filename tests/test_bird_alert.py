@@ -171,6 +171,31 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("in East Texas", body["messages"][0]["content"][2]["text"])
         self.assertEqual(req.get_header("X-api-key"), "k")
 
+    def test_second_opinion_only_on_would_be_alerts_and_it_decides(self):
+        cfg(ANTHROPIC_API_KEY="k")
+        yes = {"match": 0.9, "which": "woodpecker", "on_house": True, "what": "woodpecker"}
+        leaf = {"match": 0.05, "which": "", "on_house": False, "what": "dead leaf"}
+        with mock.patch.object(b, "classify", side_effect=[dict(leaf)]) as c:
+            self.assertEqual(b.judge(b"c"), (leaf, 1)); self.assertEqual(c.call_count, 1)
+        with mock.patch.object(b, "classify", side_effect=[dict(yes), dict(leaf)]) as c:
+            v, n = b.judge(b"c")
+            self.assertEqual((v["match"], v["first_match"], n), (0.05, 0.9, 2))
+            self.assertEqual(c.call_args_list[1].kwargs["model"], "claude-sonnet-5-6")
+        with mock.patch.object(b, "classify", side_effect=[dict(yes), None]):
+            self.assertEqual(b.judge(b"c")[0]["match"], 0.9, "if the second model is unreachable the first answer stands")
+        cfg(ANTHROPIC_API_KEY="k", CONFIRM_MODEL="")
+        with mock.patch.object(b, "classify", side_effect=[dict(yes)]) as c:
+            self.assertEqual(b.judge(b"c"), (yes, 1))
+
+    def test_request_shape_differs_by_model(self):
+        cfg(ANTHROPIC_API_KEY="k")
+        reply = lambda *a, **k: io.BytesIO(json.dumps({"content": [{"type": "text", "text": '{"match": 0.5}'}]}).encode())
+        with mock.patch("urllib.request.urlopen", side_effect=reply) as uo:
+            b.classify(b"c"); small = json.loads(uo.call_args[0][0].data)
+            b.classify(b"c", model="claude-sonnet-5-6"); big = json.loads(uo.call_args[0][0].data)
+        self.assertEqual(small["thinking"], {"type": "disabled"})
+        self.assertEqual((big["thinking"], big["output_config"]), ({"type": "adaptive"}, {"effort": "low"}))
+
     def test_classify_without_key_makes_no_call(self):
         cfg()
         with mock.patch("urllib.request.urlopen") as uo:
