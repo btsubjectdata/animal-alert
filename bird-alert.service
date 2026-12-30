@@ -1,5 +1,5 @@
 [Unit]
-Description=Woodpecker / bird alert (MegaDetector + Claude -> Pushover)
+Description=Animal alert (MegaDetector + Claude -> Pushover)
 After=network-online.target
 Wants=network-online.target
 

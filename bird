@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bird alert helper.  sudo bird                  status (all cameras)
+# Animal Alert helper.  sudo bird                  status (all cameras)
 #                     sudo bird test [p]         send a test push (priority p, default 0; 2 = emergency)
 #                     sudo bird snapshot [push]  save one camera frame with the watch area outlined (push = send it to the admin phone)
 #                     sudo bird image F          run the detector + classifier on one picture

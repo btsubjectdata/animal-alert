@@ -1,4 +1,4 @@
-# Bird Detector
+# Animal Alert
 
 Sends a phone notification (Pushover, iPhone or Android) when the animal you name shows up on a camera. It was
 built for a **woodpecker** drilling holes in the side of a house, and that is the default, but the animal is one
@@ -7,6 +7,9 @@ Ubuntu mini PC and watches one camera. Anything that is not the target does not 
 
 The design follows a feral hog detector that has been running on a farm trap camera: a local wildlife detector
 finds animals, and Claude looks at the picture only when there is something to look at.
+
+> **Names.** The project started as a woodpecker detector, so the command is still `bird` and the files on the
+> mini PC still live in `/opt/bird-alert`. They work for any animal.
 
 ## How it decides
 
@@ -95,9 +98,9 @@ On the mini PC (keyboard and screen, or SSH from the same network):
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git
-git clone https://github.com/btsubjectdata/birdalert.git ~/birdalert
-sudo bash ~/birdalert/install.sh
-sudo bash ~/birdalert/remote-access.sh        # remote access, see below
+git clone https://github.com/btsubjectdata/animal-alert.git ~/animal-alert
+sudo bash ~/animal-alert/install.sh
+sudo bash ~/animal-alert/remote-access.sh        # remote access, see below
 ```
 
 The installer creates a `birdalert` service account, a Python environment in `/opt/bird-alert/venv` (about
@@ -106,7 +109,7 @@ logs, but sends nothing). Then:
 
 1. `sudo bird edit` and fill in:
    - `SOURCE_URL` - the camera stream (next section)
-   - `PUSHOVER_TOKEN` - pushover.net → *Create an Application/API Token* (name it "Bird Detector")
+   - `PUSHOVER_TOKEN` - pushover.net → *Create an Application/API Token* (name it "Animal Alert")
    - `PUSHOVER_USER` - the homeowner's User Key. Several keys separated by commas work, so you can get the
      alerts too while testing.
    - `PUSHOVER_ADMIN_USER` - your own User Key, for "camera feed down" notes and snapshots
@@ -147,7 +150,7 @@ to your private Tailscale network, so it works behind the homeowner's router wit
 changes to his network**, and nothing is reachable from the open internet.
 
 ```bash
-sudo bash ~/birdalert/remote-access.sh birdbox      # prints a sign-in link; open it and sign in to YOUR Tailscale account
+sudo bash ~/animal-alert/remote-access.sh birdbox      # prints a sign-in link; open it and sign in to YOUR Tailscale account
 ```
 
 Then, with Tailscale on your own computer:

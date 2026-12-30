@@ -1,6 +1,6 @@
 #!/bin/bash
-# Bird alert installer for a stand-alone Ubuntu mini PC (22.04 or newer).
-# Usage:  git clone <this repo> ~/birdalert && sudo bash ~/birdalert/install.sh
+# Animal Alert installer for a stand-alone Ubuntu mini PC (22.04 or newer).
+# Usage:  git clone <this repo> ~/animal-alert && sudo bash ~/animal-alert/install.sh
 # Safe to run again: it updates the code and keeps your settings. Starts in DRY RUN (nothing is sent to a
 # phone) until /opt/bird-alert/bird-alert.env has the keys and DRY_RUN is set to 0.
 set -euo pipefail

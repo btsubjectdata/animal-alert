@@ -1,5 +1,5 @@
 #!/bin/bash
-# Remote access for the bird alert mini PC, so it can be reached from anywhere once it sits on someone
+# Remote access for the Animal Alert mini PC, so it can be reached from anywhere once it sits on someone
 # else's network. Uses Tailscale: the box dials out, so the home router needs no port forwarding and no
 # changes, and nothing is exposed to the internet.
 #

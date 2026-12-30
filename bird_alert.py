@@ -618,7 +618,7 @@ def main(argv):
         rest = argv[argv.index("--test-push") + 1:]
         pr = int(rest[0]) if rest and rest[0].lstrip("-").isdigit() else 0
         CFG["DRY_RUN"] = "0"
-        ok = pushover("Bird alert test", f"If you can read this, {target()} alerts can reach this phone.", priority=pr)
+        ok = pushover("Animal alert test", f"If you can read this, {target()} alerts can reach this phone.", priority=pr)
         sys.exit(0 if ok else 1)
     if "--snapshot" in argv: snapshot("push" in argv); return
     if "--image" in argv: test_image(argv[argv.index("--image") + 1]); return
