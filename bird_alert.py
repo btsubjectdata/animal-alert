@@ -57,7 +57,7 @@ DEFAULTS = {
     "TARGET_HINT": "",               # optional extra description to help tell it apart, e.g. "grey squirrel, bushy tail"
     "SCENE": "the outside wall of a house",   # what the camera is looking at, in plain words
     "REQUIRE_ON_HOUSE": "0",         # 1 = only alert when it is touching the house itself (not flying past or in a tree)
-    "MIN_CONF": "0.7",               # Claude's confidence that it is the TARGET
+    "MIN_CONF": "0.85",              # Claude's confidence that it is the TARGET
     "CLEAR_BELOW": "0.2",            # a verdict this low resets the confirmation count
     "CONFIRMATIONS": "2",            # matching verdicts needed ...
     "CONFIRM_WINDOW": "60",          # ... inside this many seconds
@@ -294,8 +294,11 @@ PROMPT = (
     "Decide whether the flagged thing is {that}.\n"
     "{cues}"
     "The detector also flags pets, people, insects close to the lens, leaves, shadows and furniture; those only "
-    "count if they are what the owner asked for. The subject may be small or blurry. Judge from shape, posture "
-    "and where it is; when you cannot tell, give a middling number rather than guessing high. Answer with JSON "
+    "count if they are what the owner asked for. The detector is often wrong: many crops show no animal at all, "
+    "only a wall, fence, plant or object. First look for an actual animal body in the crop. If you cannot point "
+    "to one, match must be 0.1 or lower; never infer an animal from the setting or from the fact that something "
+    "was flagged. If there is an animal, it may be small or blurry: judge from shape, posture and where it is, "
+    "and when you cannot tell what it is, give a middling number rather than guessing high. Answer with JSON "
     'only, no prose: {{"match": 0.0-1.0, "which": "{which}", "on_house": true|false, "what": "<what it is, as specifically as you can tell>"}} '
     "where match is your probability that it is {that}; and on_house is true only if it is touching the "
     "house or building itself."
@@ -560,7 +563,8 @@ def run():
             ok = pushover(title, msg, pic)
             st["alerts"] += 1; st["last_alert"] = datetime.now().isoformat(timespec="seconds")
             st["last_alert_ts"] = now; st["last_alert_sent"] = ok
-            log(f"ALERT {'sent' if ok else 'FAILED'}: {msg}  ({os.path.relpath(base, D)})")
+            how = "(dry run, not sent)" if CFG.get("DRY_RUN") == "1" else "sent" if ok else "FAILED"
+            log(f"ALERT {how}: {msg}  ({os.path.relpath(base, D)})")
 
 def snapshot(push=False):
     """One frame from the camera with the watch area outlined -> snapshot.jpg (for aiming the camera and setting ROI)."""

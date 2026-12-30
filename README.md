@@ -24,7 +24,7 @@ camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Cl
 3. When there is one, it is **cropped out, enlarged** and sent to **Claude** with the camera view, asking: is it
    this the target animal, and is it on the house? At most one round every 4 seconds while something is there
    (every 30 seconds once Claude is sure it is not a woodpecker).
-4. **Two matching verdicts** (70% or more) inside **60 seconds** make one **Pushover notification** with a
+4. **Two matching verdicts** (85% or more) inside **60 seconds** make one **Pushover notification** with a
    picture: yellow box around the bird and an enlarged inset. Then a **10 minute cooldown**, so one bird
    hammering away is one alert, not thirty.
 5. Every classified crop and verdict is kept in `/opt/bird-alert/hits/<date>/` for 30 days, so misses and false
@@ -57,7 +57,7 @@ short name and its own small settings file, and runs as its own service:
 
 ```bash
 sudo bird camera add garage          # creates /opt/bird-alert/cameras/garage.env and starts bird-alert@garage
-sudo bird -c garage edit             # set SOURCE_URL (and ROI, CAMERA_NAME, TARGET if different)
+sudo bird -c garage edit             # set SOURCE_URL (and ROI, CAMERA_NAME, TARGET if different); DRY_RUN="0" when happy
 sudo bird -c garage snapshot push    # check the view and the watch area
 sudo bird camera                     # list cameras
 sudo bird camera remove garage
@@ -194,7 +194,7 @@ All in `/opt/bird-alert/bird-alert.env` (`sudo bird edit`); `bird-alert.env.exam
 | Missed a quick visit | `CONFIRMATIONS="1"` |
 | Alerts for birds in a tree, not on the wall | `REQUIRE_ON_HOUSE="1"`, or tighten `ROI` |
 | Wants to know about every bird | `sudo bird target bird` |
-| False alarms | raise `MIN_CONF` to 0.8; look in `hits/` to see what Claude said |
+| False alarms | raise `MIN_CONF` to 0.9 or `DET_MIN_CONF` to 0.35; look in `hits/` to see what Claude said |
 | Too many alerts for one visit | raise `COOLDOWN` (seconds) |
 | Needs to be impossible to miss | `PUSHOVER_PRIORITY="2"` repeats until acknowledged and overrides Do Not Disturb |
 | CPU too busy | `DET_IMGSZ="640"` |
