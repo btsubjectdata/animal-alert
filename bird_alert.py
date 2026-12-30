@@ -28,10 +28,16 @@ from datetime import datetime, timezone
 
 D = os.environ.get("BIRD_DIR", "/opt/bird-alert")
 ENV_FILE = os.environ.get("BIRD_ALERT_ENV", f"{D}/bird-alert.env")
-HITS = f"{D}/hits"
-STATE = f"{D}/state.json"
+# Extra cameras: each runs as its own service (bird-alert@NAME) with BIRD_CAMERA=NAME. It reads the main settings
+# file first and then cameras/NAME.env on top, so a camera file only holds what differs (SOURCE_URL, ROI, TARGET ...).
+CAM = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("BIRD_CAMERA", ""))
+CAM_ENV = f"{D}/cameras/{CAM}.env" if CAM else ""
+HITS = f"{D}/hits/{CAM}" if CAM else f"{D}/hits"
+STATE = f"{D}/state-{CAM}.json" if CAM else f"{D}/state.json"
+SNAPSHOT = f"{D}/snapshot-{CAM}.jpg" if CAM else f"{D}/snapshot.jpg"
 
 DEFAULTS = {
+    "CAMERA_NAME": "",               # shown in alerts, e.g. "Back wall"; extra cameras default to their short name
     "SOURCE_URL": "",                # camera RTSP URL (UniFi Protect: rtsp://<console-ip>:7447/<token>); any ffmpeg input works
     "FRAME_W": "1920",               # frames are scaled to this size before anything else
     "FRAME_H": "1080",
@@ -47,7 +53,7 @@ DEFAULTS = {
     "CLASSIFY_EVERY_CALM": "30",     # ... after a confident "not what we are looking for" (squirrel on the gutter)
     "ALERT_TZ": "America/Chicago",   # time zone for messages, logs and hit file names
     "CLAUDE_MODEL": "claude-haiku-5-5",
-    "TARGET": "woodpecker",          # what to alert on, in plain words: "woodpecker", "bird", "squirrel", "raccoon", ...
+    "TARGET": "woodpecker",          # what to alert on, in plain words; several separated by commas: "woodpecker, squirrel"
     "TARGET_HINT": "",               # optional extra description to help tell it apart, e.g. "grey squirrel, bushy tail"
     "SCENE": "the outside wall of a house",   # what the camera is looking at, in plain words
     "REQUIRE_ON_HOUSE": "0",         # 1 = only alert when it is touching the house itself (not flying past or in a tree)
@@ -71,20 +77,26 @@ CFG = {}
 
 def log(*a): print(datetime.now().strftime("%F %T"), *a, flush=True)
 
+def read_env(path, cfg):
+    if not path or not os.path.exists(path): return
+    with open(path) as fh: lines = fh.readlines()
+    for line in lines:
+        m = re.match(r'^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$', line)
+        if m:
+            v = m.group(2)
+            q = re.match(r'^(["\'])(.*?)\1', v)          # quoted value: take what's inside the quotes
+            v = q.group(2) if q else v.split(" #", 1)[0].split("\t#", 1)[0].strip()   # bare value: drop trailing comment
+            cfg[m.group(1)] = v
+
 def load_cfg():
     cfg = dict(DEFAULTS)
-    if os.path.exists(ENV_FILE):
-        with open(ENV_FILE) as fh: lines = fh.readlines()
-        for line in lines:
-            m = re.match(r'^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$', line)
-            if m:
-                v = m.group(2)
-                q = re.match(r'^(["\'])(.*?)\1', v)          # quoted value: take what's inside the quotes
-                v = q.group(2) if q else v.split(" #", 1)[0].split("\t#", 1)[0].strip()   # bare value: drop trailing comment
-                cfg[m.group(1)] = v
+    read_env(ENV_FILE, cfg)
+    if cfg.get("ALERT_ON") and cfg["TARGET"] == DEFAULTS["TARGET"]: cfg["TARGET"] = cfg["ALERT_ON"]   # old name of the setting
+    if CAM:
+        cfg["SOURCE_URL"] = ""; cfg["ROI"] = DEFAULTS["ROI"]; cfg["CAMERA_NAME"] = CAM   # never inherit another camera's view
+        read_env(CAM_ENV, cfg)
     for k in (*DEFAULTS, *SECRETS):  # real environment wins (handy for tests and one-off runs)
         if k in os.environ: cfg[k] = os.environ[k]
-    if cfg.get("ALERT_ON") and cfg["TARGET"] == DEFAULTS["TARGET"]: cfg["TARGET"] = cfg["ALERT_ON"]   # old name of the setting
     CFG.clear(); CFG.update(cfg)
     os.environ["TZ"] = cfg["ALERT_TZ"]; time.tzset()
     return cfg
@@ -267,14 +279,14 @@ def frame_jpeg(frame, max_side=1280, quality=80):
 # ---------- stage 2: is it the target? (Claude vision) ----------
 PROMPT = (
     "Two images from a fixed security camera watching {scene}{where}: first the camera's view, then an enlarged "
-    "crop of something a wildlife detector flagged. The owner wants to be told when this is in view: {target}. "
-    "Decide whether the flagged thing is that ({target}).\n"
+    "crop of something a wildlife detector flagged. The owner wants to be told when {wanted} is in view. "
+    "Decide whether the flagged thing is {that}.\n"
     "{cues}"
     "The detector also flags pets, people, insects close to the lens, leaves, shadows and furniture; those only "
     "count if they are what the owner asked for. The subject may be small or blurry. Judge from shape, posture "
     "and where it is; when you cannot tell, give a middling number rather than guessing high. Answer with JSON "
-    'only, no prose: {{"match": 0.0-1.0, "on_house": true|false, "what": "<what it is, as specifically as you can tell>"}} '
-    "where match is your probability that it is: {target}; and on_house is true only if it is touching the "
+    'only, no prose: {{"match": 0.0-1.0, "which": "{which}", "on_house": true|false, "what": "<what it is, as specifically as you can tell>"}} '
+    "where match is your probability that it is {that}; and on_house is true only if it is touching the "
     "house or building itself."
 )
 CUES = {  # extra help for targets that are easy to confuse; matched as a word inside TARGET
@@ -288,24 +300,34 @@ CUES = {  # extra help for targets that are easy to confuse; matched as a word i
            "straight hanging tail, usually in a group. Deer (long thin legs, long neck, large ears) are not hogs.\n",
 }
 
+def targets():
+    """The animals to alert on: TARGET split at commas ("woodpecker, squirrel" -> two targets)."""
+    return [t for t in (x.strip().lower() for x in (CFG.get("TARGET") or "").split(",")) if t] or ["woodpecker"]
+
 def target():
-    return (CFG.get("TARGET") or "woodpecker").strip().lower()
+    return ", ".join(targets())
 
 def build_prompt():
-    t = target(); hint = CFG.get("LOCATION_HINT", "").strip(); extra = CFG.get("TARGET_HINT", "").strip()
-    cues = "".join(v for k, v in CUES.items() if re.search(rf"\b{k}s?\b", t))
-    if extra: cues += f"The owner describes it like this: {extra}\n"
-    return PROMPT.format(scene=CFG.get("SCENE") or "a yard", where=f" in {hint}" if hint else "", target=t, cues=cues)
+    ts = targets(); hint = CFG.get("LOCATION_HINT", "").strip(); extra = CFG.get("TARGET_HINT", "").strip()
+    cues = "".join(v for k, v in CUES.items() if any(re.search(rf"\b{k}s?\b", t) for t in ts))
+    if extra: cues += f"The owner describes what to look for like this: {extra}\n"
+    one = len(ts) == 1; names = " | ".join(ts)
+    return PROMPT.format(scene=CFG.get("SCENE") or "a yard", where=f" in {hint}" if hint else "", cues=cues,
+                         wanted=f"this animal ({ts[0]})" if one else f"any of these animals ({'; '.join(ts)})",
+                         that=f"a match for: {ts[0]}" if one else "one of those",
+                         which=ts[0] if one else f"<the one it matches: {names} | none>")
 
 def parse_verdict(text):
-    """Claude's reply text -> dict(match, on_house, what), or None if there is no usable JSON."""
+    """Claude's reply text -> dict(match, which, on_house, what), or None if there is no usable JSON."""
     m = re.search(r"\{.*\}", text, re.S)
     if not m: return None
     try: v = json.loads(m.group(0))
     except Exception: return None
     if not isinstance(v, dict): return None
     num = lambda x: min(1.0, max(0.0, float(x))) if isinstance(x, (int, float)) and not isinstance(x, bool) else 0.0
-    return {"match": num(v.get("match")), "on_house": bool(v.get("on_house")), "what": str(v.get("what", ""))[:60]}
+    which = str(v.get("which", "")).strip().lower()
+    return {"match": num(v.get("match")), "which": which if which in targets() else "",
+            "on_house": bool(v.get("on_house")), "what": str(v.get("what", ""))[:60]}
 
 def classify(jpeg, model=None, api_key=None, frame_jpg=None):
     """Ask Claude about one crop (plus the camera view for context). Returns the parse_verdict dict or None."""
@@ -415,10 +437,12 @@ class FeedWatch:
 def alert_text(v, now=None):
     """(title, message) for the notification."""
     when = (now or datetime.now()).strftime("%-I:%M %p")
-    what = target().capitalize(); where = "on the house" if v["on_house"] else "in view"
+    ts = targets(); name = v.get("which") or (ts[0] if len(ts) == 1 else "animal")
+    what = name.capitalize(); where = "on the house" if v["on_house"] else "in view"
+    cam = CFG.get("CAMERA_NAME", "").strip(); at = f" ({cam})" if cam else ""
     seen = v.get("what", "").strip(); pct = int(round(v["match"] * 100))
-    detail = f"{seen}, {pct}% sure" if seen and seen.lower() != target() else f"{pct}% sure"
-    return f"{what} {where}", f"{what} {where} at {when} ({detail})."
+    detail = f"{seen}, {pct}% sure" if seen and seen.lower() != name else f"{pct}% sure"
+    return f"{what} {where}{at}", f"{what} {where}{at} at {when} ({detail})."
 
 # ---------- hits folder ----------
 def save_hit(frame_jpg, crop_jpg, box, verdict, alerted, hit):
@@ -437,7 +461,7 @@ def prune_hits(days):
     for d in sorted(os.listdir(HITS)):
         p = f"{HITS}/{d}"
         try:
-            if os.path.isdir(p) and os.path.getmtime(p) < cutoff:
+            if re.fullmatch(r"\d{8}", d) and os.path.isdir(p) and os.path.getmtime(p) < cutoff:
                 for fn in os.listdir(p): os.remove(f"{p}/{fn}")
                 os.rmdir(p); log(f"pruned hits/{d}")
         except Exception as e: log(f"prune {d}: {e}")
@@ -445,7 +469,7 @@ def prune_hits(days):
 # ---------- main loop ----------
 def need_source():
     if not CFG["SOURCE_URL"]:
-        log(f"SOURCE_URL is empty: put the camera's RTSP address in {ENV_FILE}"); return False
+        log(f"SOURCE_URL is empty: put the camera's RTSP address in {CAM_ENV or ENV_FILE}"); return False
     return True
 
 def run():
@@ -475,7 +499,7 @@ def run():
         change = feed.update(full is not None)
         if change:
             log(f"camera feed {change}")
-            pushover("Bird alert: camera feed " + change,
+            pushover(f"Camera feed {change}" + (f" ({CFG['CAMERA_NAME']})" if CFG.get("CAMERA_NAME") else ""),
                      f"No video from the camera for {CFG['FEED_DOWN_MIN']} minutes. Check the camera, its RTSP setting and the network."
                      if change == "down" else "Video from the camera is back.", priority=0, admin=True)
         if now - last_state > 30:
@@ -536,12 +560,12 @@ def snapshot(push=False):
     if frame is None: print("No frame from the camera. Check SOURCE_URL and that RTSP is switched on for this camera."); sys.exit(1)
     im = Image.fromarray(frame); d = ImageDraw.Draw(im); box = roi_pixels(CFG["ROI"], src.w, src.h)
     for k in range(4): d.rectangle([box[0] + k, box[1] + k, box[2] - 1 - k, box[3] - 1 - k], outline=(255, 210, 0))
-    b = io.BytesIO(); im.save(b, "JPEG", quality=85); out = f"{D}/snapshot.jpg"
+    b = io.BytesIO(); im.save(b, "JPEG", quality=85); out = SNAPSHOT
     with open(out, "wb") as fh: fh.write(b.getvalue())
     print(f"saved {out} ({src.w}x{src.h}, watch area {box})")
     if push:
         im.thumbnail((1600, 1600)); b = io.BytesIO(); im.save(b, "JPEG", quality=80)
-        ok = pushover("Bird alert: camera snapshot", "The yellow outline is the watch area (ROI).", b.getvalue(), priority=0, admin=True)
+        ok = pushover("Camera snapshot" + (f" ({CAM})" if CAM else ""), "The yellow outline is the watch area (ROI).", b.getvalue(), priority=0, admin=True)
         sys.exit(0 if ok else 1)
 
 def test_image(path):

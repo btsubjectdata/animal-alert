@@ -52,6 +52,8 @@ fi
 
 say "Service, helper command and log rotation"
 install -m 644 "$SRC/bird-alert.service" /etc/systemd/system/bird-alert.service
+install -m 644 "$SRC/bird-alert@.service" /etc/systemd/system/bird-alert@.service
+install -d -m 750 -o $U -g $U $D/cameras
 install -m 755 "$SRC/bird" /usr/local/sbin/bird
 cat > /etc/logrotate.d/bird-alert <<LR
 $D/logs/*.log {
@@ -66,6 +68,7 @@ LR
 systemctl daemon-reload
 systemctl enable -q bird-alert
 systemctl restart bird-alert
+for c in $(ls $D/cameras 2>/dev/null | sed -n 's/\.env$//p'); do systemctl restart "bird-alert@$c"; done   # extra cameras
 sleep 8; systemctl is-active bird-alert && tail -5 $D/logs/bird-alert.log || true
 
 [ $QUICK = 1 ] && { echo; echo "Updated and restarted."; exit 0; }

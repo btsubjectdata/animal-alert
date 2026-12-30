@@ -99,7 +99,7 @@ class ConfigTests(unittest.TestCase):
 class VerdictTests(unittest.TestCase):
     def test_parse(self):
         v = b.parse_verdict('Sure:\n{"match": 0.95, "on_house": true, "what": "downy woodpecker"}')
-        self.assertEqual(v, {"match": 0.95, "on_house": True, "what": "downy woodpecker"})
+        self.assertEqual(v, {"match": 0.95, "which": "", "on_house": True, "what": "downy woodpecker"})
         self.assertIsNone(b.parse_verdict("I can't tell.")); self.assertIsNone(b.parse_verdict("{not json}"))
         v = b.parse_verdict('{"match": 7, "what": "squirrel"}')
         self.assertEqual((v["match"], v["on_house"]), (1.0, False), "numbers are clamped; missing on_house = False")
@@ -116,15 +116,36 @@ class VerdictTests(unittest.TestCase):
     def test_target_setting_drives_the_prompt(self):
         cfg()
         p = b.build_prompt()
-        self.assertIn("in view: woodpecker.", p); self.assertIn("chisel-shaped bill", p)
+        self.assertIn("this animal (woodpecker) is in view", p); self.assertIn("chisel-shaped bill", p)
         cfg(TARGET="Bird")
         p = b.build_prompt()
-        self.assertIn("in view: bird.", p); self.assertIn("Any wild or domestic bird", p); self.assertNotIn("chisel", p)
+        self.assertIn("this animal (bird) is in view", p); self.assertIn("Any wild or domestic bird", p); self.assertNotIn("chisel", p)
         cfg(TARGET="grey squirrel", TARGET_HINT="bushy tail", SCENE="a bird feeder", LOCATION_HINT="East Texas")
         p = b.build_prompt()
-        self.assertIn("watching a bird feeder in East Texas", p); self.assertIn("in view: grey squirrel.", p)
+        self.assertIn("watching a bird feeder in East Texas", p); self.assertIn("this animal (grey squirrel) is in view", p)
         self.assertIn("bushy tail", p); self.assertNotIn("chisel", p); self.assertNotIn("Any wild", p)
         self.assertNotIn("{", p.replace('{"match"', ""), "no unfilled placeholders")
+
+    def test_several_targets(self):
+        cfg(TARGET="Woodpecker, squirrel ,, raccoon")
+        self.assertEqual(b.targets(), ["woodpecker", "squirrel", "raccoon"])
+        p = b.build_prompt()
+        self.assertIn("any of these animals (woodpecker; squirrel; raccoon)", p); self.assertIn("chisel-shaped bill", p)
+        self.assertIn("woodpecker | squirrel | raccoon | none", p)
+        v = b.parse_verdict('{"match": 0.9, "which": "Squirrel", "on_house": false, "what": "eastern grey squirrel"}')
+        self.assertEqual(v["which"], "squirrel")
+        self.assertEqual(b.parse_verdict('{"match": 0.1, "which": "none"}')["which"], "")
+        t_, m = b.alert_text(v, datetime(2026, 5, 1, 14, 5))
+        self.assertEqual((t_, m), ("Squirrel in view", "Squirrel in view at 2:05 PM (eastern grey squirrel, 90% sure)."))
+        v["which"] = ""
+        self.assertEqual(b.alert_text(v, datetime(2026, 5, 1, 14, 5))[0], "Animal in view")
+        cfg(TARGET=" , ")
+        self.assertEqual(b.targets(), ["woodpecker"])
+
+    def test_camera_name_in_alert(self):
+        cfg(CAMERA_NAME="Back wall")
+        t_, m = b.alert_text({"match": 0.9, "which": "woodpecker", "on_house": True, "what": "flicker"}, datetime(2026, 5, 1, 14, 5))
+        self.assertEqual(t_, "Woodpecker on the house (Back wall)"); self.assertIn("(Back wall) at 2:05 PM", m)
 
     def test_old_alert_on_setting_still_works(self):
         cfg(ALERT_ON="bird"); self.assertEqual(b.target(), "bird")
@@ -132,7 +153,7 @@ class VerdictTests(unittest.TestCase):
 
     def test_alert_text(self):
         cfg()
-        t, m = b.alert_text({"match": 0.92, "on_house": True, "what": "downy woodpecker"}, datetime(2026, 5, 1, 14, 5))
+        t, m = b.alert_text({"match": 0.92, "which": "woodpecker", "on_house": True, "what": "downy woodpecker"}, datetime(2026, 5, 1, 14, 5))
         self.assertEqual(t, "Woodpecker on the house")
         self.assertEqual(m, "Woodpecker on the house at 2:05 PM (downy woodpecker, 92% sure).")
         cfg(TARGET="bird")
@@ -206,6 +227,40 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(json.load(open(base + ".json"))["verdict"]["what"], "flicker")
         base = b.save_hit(b"", b"crop", (1, 2, 3, 4, 0.5), None, False, False)
         self.assertFalse(os.path.exists(base + "-frame.jpg"))
+
+
+class CameraTests(unittest.TestCase):
+    """A second camera is the same program started with BIRD_CAMERA=NAME."""
+    def test_extra_camera_overlays_main_settings_and_keeps_its_own_files(self):
+        import subprocess, textwrap
+        d = tempfile.mkdtemp(); os.makedirs(f"{d}/cameras")
+        with open(f"{d}/bird-alert.env", "w") as fh:
+            fh.write('PUSHOVER_TOKEN="tok"\nSOURCE_URL="rtsp://one"\nROI="0.5,0,1,1"\nTARGET="bird"\nCOOLDOWN="99"\n')
+        with open(f"{d}/cameras/garage.env", "w") as fh:
+            fh.write('SOURCE_URL="rtsp://two"\nTARGET="squirrel"\n')
+        code = textwrap.dedent("""
+            import json, bird_alert as b
+            c = b.load_cfg()
+            print(json.dumps([c["SOURCE_URL"], c["ROI"], c["TARGET"], c["COOLDOWN"], c["PUSHOVER_TOKEN"], c["CAMERA_NAME"], b.HITS, b.STATE, b.SNAPSHOT]))
+        """)
+        env = {k: v for k, v in os.environ.items() if k not in b.DEFAULTS and k not in b.SECRETS}
+        env.update(BIRD_DIR=d, BIRD_ALERT_ENV=f"{d}/bird-alert.env", BIRD_CAMERA="garage",
+                   PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        out = json.loads(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(out[:6], ["rtsp://two", "0,0,1,1", "squirrel", "99", "tok", "garage"],
+                         "own stream and target, shared keys and timings, and never the first camera's watch area")
+        self.assertEqual(out[6:], [f"{d}/hits/garage", f"{d}/state-garage.json", f"{d}/snapshot-garage.jpg"])
+        env["BIRD_CAMERA"] = "new"   # a camera with no file yet must not fall back to the first camera's stream
+        out = json.loads(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(out[0], "")
+
+    def test_prune_leaves_camera_folders_alone(self):
+        cfg()
+        os.makedirs(f"{b.HITS}/garage/20200101", exist_ok=True); os.makedirs(f"{b.HITS}/20200101", exist_ok=True)
+        old = 1577836800
+        for p in (f"{b.HITS}/garage", f"{b.HITS}/20200101"): os.utime(p, (old, old))
+        b.prune_hits(30)
+        self.assertFalse(os.path.exists(f"{b.HITS}/20200101")); self.assertTrue(os.path.exists(f"{b.HITS}/garage/20200101"))
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")

@@ -39,15 +39,35 @@ sudo bird target                # show the current target
 sudo bird target woodpecker     # only woodpeckers (the default)
 sudo bird target bird           # any bird
 sudo bird target grey squirrel  # anything you can name in plain words
+sudo bird target woodpecker, squirrel, raccoon   # several at once, separated by commas
 ```
 
-That changes `TARGET` in `/opt/bird-alert/bird-alert.env` and restarts the service. Two optional settings in the
+With several targets, the alert says which one it saw. That changes `TARGET` in `/opt/bird-alert/bird-alert.env` and restarts the service. Two optional settings in the
 same file help with accuracy: `TARGET_HINT` (describe the animal, for example "small brown bat") and `SCENE` (what
 the camera looks at, for example "a chicken coop door"). Woodpeckers, birds and feral hogs have built-in
 identification cues; for anything else Claude goes by the name and your hint.
 
 For animals much bigger than a bird (deer, hogs, dogs), also raise `DET_MAX_AREA`, which skips anything larger
 than that fraction of the watch area. `DET_MAX_AREA="1"` switches the size limit off.
+
+## More than one camera
+
+One mini PC can watch several cameras. The first camera is the one in `bird-alert.env`. Each extra camera gets a
+short name and its own small settings file, and runs as its own service:
+
+```bash
+sudo bird camera add garage          # creates /opt/bird-alert/cameras/garage.env and starts bird-alert@garage
+sudo bird -c garage edit             # set SOURCE_URL (and ROI, CAMERA_NAME, TARGET if different)
+sudo bird -c garage snapshot push    # check the view and the watch area
+sudo bird camera                     # list cameras
+sudo bird camera remove garage
+```
+
+An extra camera uses the keys, recipients and timings from the main file and overrides only what its own file
+sets, so each camera can have its own watch area and even its own target animal. Alerts name the camera. Put
+`-c NAME` in front of any `bird` command (`log`, `hits`, `test`, `target`, `image`) to aim it at that camera.
+Each camera costs about one CPU core for 4K video decoding plus roughly 1 GB of memory, so a small mini PC handles
+three or four.
 
 ## What you need
 
@@ -159,6 +179,8 @@ change the code in GitHub and run `sudo bird update` on the box, which pulls and
 | `sudo bird target [name]` | show or change the animal to alert on |
 | `sudo bird edit` | edit the settings and restart |
 | `sudo bird update` | pull the latest code, reinstall, restart |
+| `sudo bird camera [add\|remove NAME]` | list, add or remove extra cameras |
+| `sudo bird -c NAME <command>` | run any of the above for an extra camera |
 
 Log: `/opt/bird-alert/logs/bird-alert.log` (rotated weekly).
 
