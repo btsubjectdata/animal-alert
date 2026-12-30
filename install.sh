@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bird alert installer for a stand-alone Ubuntu mini PC (22.04 or 24.04).
+# Bird alert installer for a stand-alone Ubuntu mini PC (22.04 or newer).
 # Usage:  git clone <this repo> ~/birdalert && sudo bash ~/birdalert/install.sh
 # Safe to run again: it updates the code and keeps your settings. Starts in DRY RUN (nothing is sent to a
 # phone) until /opt/bird-alert/bird-alert.env has the keys and DRY_RUN is set to 0.
@@ -27,8 +27,8 @@ say "Python environment (CPU-only PyTorch; about 1 GB and a few minutes the firs
 [ -x $D/venv/bin/python ] || sudo -u $U python3 -m venv $D/venv
 if [ $QUICK = 0 ] || ! cmp -s "$SRC/requirements.txt" $D/venv/requirements.installed 2>/dev/null; then
   sudo -u $U $D/venv/bin/pip install -q --upgrade pip
-  sudo -u $U $D/venv/bin/pip install -q --extra-index-url https://download.pytorch.org/whl/cpu -r "$SRC/requirements.txt"
-  sudo -u $U cp "$SRC/requirements.txt" $D/venv/requirements.installed
+  sudo -u $U $D/venv/bin/pip install -q --extra-index-url https://download.pytorch.org/whl/cpu -r $D/app/requirements.txt
+  sudo -u $U cp $D/app/requirements.txt $D/venv/requirements.installed
 fi
 
 say "Settings"

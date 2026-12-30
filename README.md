@@ -33,7 +33,7 @@ camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Cl
 
 | | |
 |---|---|
-| Mini PC | Any x86 mini PC with **Ubuntu Server 24.04 LTS** (or 22.04), 8 GB RAM, 10 GB free disk, wired Ethernet. Mini PCs usually ship with Windows; Ubuntu has to be installed first. |
+| Mini PC | Any x86 mini PC with **Ubuntu Server** (22.04 LTS or newer; tested on 26.04), 8 GB RAM, 10 GB free disk, wired Ethernet. Mini PCs usually ship with Windows; Ubuntu has to be installed first. |
 | Camera | A Ubiquiti UniFi camera (or any camera with an RTSP stream) aimed at the wall |
 | Pushover | A Pushover account for each person who gets alerts (one-time app purchase per phone platform after the trial), plus one *application token* |
 | Anthropic API key | For the woodpecker check. A few cents on a busy day. |
