@@ -5,6 +5,7 @@
 #                     sudo bird image F          run the detector + classifier on one picture
 #                     sudo bird log              follow the log
 #                     sudo bird hits             list today's detections
+#                     sudo bird target [NAME]    show or change the animal to alert on, e.g.  sudo bird target squirrel
 #                     sudo bird edit             edit the settings, then restart
 #                     sudo bird update           pull the latest code, reinstall and restart
 D=/opt/bird-alert; PY="$D/venv/bin/python"; S="$D/app/bird_alert.py"
@@ -15,6 +16,12 @@ case "${1:-status}" in
   image)    run --image "$2" ;;
   log)      tail -f "$D/logs/bird-alert.log" ;;
   hits)     ls -1 "$D/hits/$(date +%Y%m%d)" 2>/dev/null | grep '\.json$' | sed 's/\.json$//' || echo "no detections today" ;;
+  target)   shift; T="$*"; E="$D/bird-alert.env"
+            if [ -z "$T" ]; then grep -E '^(TARGET|ALERT_ON)=' "$E" || echo 'TARGET="woodpecker" (default)'; exit 0; fi
+            case "$T" in *[!A-Za-z0-9\ ,\'-]*) echo "Use plain words only (letters, numbers, spaces, commas)."; exit 1 ;; esac
+            sed -i '/^ALERT_ON=/d' "$E"
+            if grep -q '^TARGET=' "$E"; then sed -i "s|^TARGET=.*|TARGET=\"$T\"|" "$E"; else echo "TARGET=\"$T\"" >> "$E"; fi
+            systemctl restart bird-alert && echo "Now alerting on: $T" ;;
   edit)     "${EDITOR:-nano}" "$D/bird-alert.env" && systemctl restart bird-alert && echo "restarted" ;;
   update)   SRC="$(cat "$D/source-path" 2>/dev/null)"
             [ -d "$SRC/.git" ] || { echo "Don't know where the git clone is. Run install.sh from the clone once."; exit 1; }

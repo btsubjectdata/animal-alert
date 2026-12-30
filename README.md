@@ -1,8 +1,9 @@
 # Bird Detector
 
-Sends a phone notification (Pushover, iPhone or Android) when a **woodpecker** lands on the side of a house.
-It runs on a small Ubuntu mini PC and watches one camera. Sparrows on the gutter, squirrels and the neighbour's
-cat do not set it off. It can be switched to alert on any bird.
+Sends a phone notification (Pushover, iPhone or Android) when the animal you name shows up on a camera. It was
+built for a **woodpecker** drilling holes in the side of a house, and that is the default, but the animal is one
+setting: `sudo bird target bird`, `sudo bird target squirrel`, `sudo bird target raccoon`. It runs on a small
+Ubuntu mini PC and watches one camera. Anything that is not the target does not set it off.
 
 The design follows a feral hog detector that has been running on a farm trap camera: a local wildlife detector
 finds animals, and Claude looks at the picture only when there is something to look at.
@@ -21,15 +22,32 @@ camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Cl
    a clinging woodpecker; anything too big to be a bird (`DET_MAX_AREA`) is skipped. Nothing leaves the house at
    this stage.
 3. When there is one, it is **cropped out, enlarged** and sent to **Claude** with the camera view, asking: is it
-   a bird, is it a woodpecker, is it on the house? At most one round every 4 seconds while something is there
+   this the target animal, and is it on the house? At most one round every 4 seconds while something is there
    (every 30 seconds once Claude is sure it is not a woodpecker).
-4. **Two woodpecker verdicts** (70% or more) inside **60 seconds** make one **Pushover notification** with a
+4. **Two matching verdicts** (70% or more) inside **60 seconds** make one **Pushover notification** with a
    picture: yellow box around the bird and an enlarged inset. Then a **10 minute cooldown**, so one bird
    hammering away is one alert, not thirty.
 5. Every classified crop and verdict is kept in `/opt/bird-alert/hits/<date>/` for 30 days, so misses and false
    alarms can be reviewed and the settings tuned.
 6. If the camera feed disappears for 10 minutes, the **admin** (not the homeowner) gets a note, and another when
    it comes back.
+
+## Choosing the animal
+
+```bash
+sudo bird target                # show the current target
+sudo bird target woodpecker     # only woodpeckers (the default)
+sudo bird target bird           # any bird
+sudo bird target grey squirrel  # anything you can name in plain words
+```
+
+That changes `TARGET` in `/opt/bird-alert/bird-alert.env` and restarts the service. Two optional settings in the
+same file help with accuracy: `TARGET_HINT` (describe the animal, for example "small brown bat") and `SCENE` (what
+the camera looks at, for example "a chicken coop door"). Woodpeckers, birds and feral hogs have built-in
+identification cues; for anything else Claude goes by the name and your hint.
+
+For animals much bigger than a bird (deer, hogs, dogs), also raise `DET_MAX_AREA`, which skips anything larger
+than that fraction of the watch area. `DET_MAX_AREA="1"` switches the size limit off.
 
 ## What you need
 
@@ -138,6 +156,7 @@ change the code in GitHub and run `sudo bird update` on the box, which pulls and
 | `sudo bird snapshot [push]` | one camera frame with the watch area outlined, saved to `/opt/bird-alert/snapshot.jpg`; `push` sends it to the admin phone |
 | `sudo bird image photo.jpg` | run both stages on one picture |
 | `sudo bird test [0\|1\|2]` | test notification at that priority |
+| `sudo bird target [name]` | show or change the animal to alert on |
 | `sudo bird edit` | edit the settings and restart |
 | `sudo bird update` | pull the latest code, reinstall, restart |
 
@@ -152,7 +171,7 @@ All in `/opt/bird-alert/bird-alert.env` (`sudo bird edit`); `bird-alert.env.exam
 | Bird is tiny in the picture, gets missed | Tighten `ROI` around the wall. `ROI="0.3,0.2,0.8,0.9"` means from 30% to 80% across and 20% to 90% down. Or `DET_IMGSZ="1280"`. Best of all, zoom or move the camera. |
 | Missed a quick visit | `CONFIRMATIONS="1"` |
 | Alerts for birds in a tree, not on the wall | `REQUIRE_ON_HOUSE="1"`, or tighten `ROI` |
-| Wants to know about every bird | `ALERT_ON="bird"` |
+| Wants to know about every bird | `sudo bird target bird` |
 | False alarms | raise `MIN_CONF` to 0.8; look in `hits/` to see what Claude said |
 | Too many alerts for one visit | raise `COOLDOWN` (seconds) |
 | Needs to be impossible to miss | `PUSHOVER_PRIORITY="2"` repeats until acknowledged and overrides Do Not Disturb |

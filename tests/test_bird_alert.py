@@ -62,9 +62,9 @@ class LogicTests(unittest.TestCase):
 class ConfigTests(unittest.TestCase):
     def test_env_file_quotes_comments_and_defaults(self):
         with open(os.environ["BIRD_ALERT_ENV"], "w") as fh:
-            fh.write('PUSHOVER_TOKEN="tok"   # comment\nCOOLDOWN=120 # two minutes\nexport ALERT_ON="bird"\nSOURCE_URL="rtsp://10.0.0.1:7447/abc?x=1#y"\n')
+            fh.write('PUSHOVER_TOKEN="tok"   # comment\nCOOLDOWN=120 # two minutes\nexport TARGET="bird"\nSOURCE_URL="rtsp://10.0.0.1:7447/abc?x=1#y"\n')
         c = b.load_cfg()
-        self.assertEqual((c["PUSHOVER_TOKEN"], c["COOLDOWN"], c["ALERT_ON"]), ("tok", "120", "bird"))
+        self.assertEqual((c["PUSHOVER_TOKEN"], c["COOLDOWN"], c["TARGET"]), ("tok", "120", "bird"))
         self.assertEqual(c["SOURCE_URL"], "rtsp://10.0.0.1:7447/abc?x=1#y")
         self.assertEqual(c["CONFIRMATIONS"], b.DEFAULTS["CONFIRMATIONS"])
 
@@ -98,36 +98,53 @@ class ConfigTests(unittest.TestCase):
 
 class VerdictTests(unittest.TestCase):
     def test_parse(self):
-        v = b.parse_verdict('Sure:\n{"bird": 0.95, "woodpecker": 0.9, "on_house": true, "species": "downy woodpecker"}')
-        self.assertEqual(v, {"bird": 0.95, "woodpecker": 0.9, "on_house": True, "species": "downy woodpecker"})
+        v = b.parse_verdict('Sure:\n{"match": 0.95, "on_house": true, "what": "downy woodpecker"}')
+        self.assertEqual(v, {"match": 0.95, "on_house": True, "what": "downy woodpecker"})
         self.assertIsNone(b.parse_verdict("I can't tell.")); self.assertIsNone(b.parse_verdict("{not json}"))
-        v = b.parse_verdict('{"bird": 0.3, "woodpecker": 0.9, "species": "squirrel"}')
-        self.assertEqual((v["woodpecker"], v["on_house"]), (0.3, False), "woodpecker is capped by bird; missing on_house = False")
-        self.assertEqual(b.parse_verdict('{"bird": "yes", "woodpecker": 7}')["bird"], 0.0)
+        v = b.parse_verdict('{"match": 7, "what": "squirrel"}')
+        self.assertEqual((v["match"], v["on_house"]), (1.0, False), "numbers are clamped; missing on_house = False")
+        self.assertEqual(b.parse_verdict('{"match": "yes"}')["match"], 0.0)
+        self.assertEqual(b.parse_verdict('{"match": true}')["match"], 0.0)
 
     def test_score_follows_settings(self):
-        wp = {"bird": 0.95, "woodpecker": 0.9, "on_house": True, "species": "flicker"}
-        sparrow = {"bird": 0.95, "woodpecker": 0.05, "on_house": False, "species": "house sparrow"}
+        on = {"match": 0.9, "on_house": True, "what": "flicker"}; off = {"match": 0.95, "on_house": False, "what": "sparrow"}
         cfg()
-        self.assertEqual((b.score(wp), b.score(sparrow), b.score(None)), (0.9, 0.05, 0.0))
-        cfg(ALERT_ON="bird")
-        self.assertEqual(b.score(sparrow), 0.95)
-        cfg(ALERT_ON="bird", REQUIRE_ON_HOUSE="1")
-        self.assertEqual((b.score(sparrow), b.score(wp)), (0.0, 0.95))
+        self.assertEqual((b.score(on), b.score(off), b.score(None)), (0.9, 0.95, 0.0))
+        cfg(REQUIRE_ON_HOUSE="1")
+        self.assertEqual((b.score(on), b.score(off)), (0.9, 0.0))
+
+    def test_target_setting_drives_the_prompt(self):
+        cfg()
+        p = b.build_prompt()
+        self.assertIn("in view: woodpecker.", p); self.assertIn("chisel-shaped bill", p)
+        cfg(TARGET="Bird")
+        p = b.build_prompt()
+        self.assertIn("in view: bird.", p); self.assertIn("Any wild or domestic bird", p); self.assertNotIn("chisel", p)
+        cfg(TARGET="grey squirrel", TARGET_HINT="bushy tail", SCENE="a bird feeder", LOCATION_HINT="East Texas")
+        p = b.build_prompt()
+        self.assertIn("watching a bird feeder in East Texas", p); self.assertIn("in view: grey squirrel.", p)
+        self.assertIn("bushy tail", p); self.assertNotIn("chisel", p); self.assertNotIn("Any wild", p)
+        self.assertNotIn("{", p.replace('{"match"', ""), "no unfilled placeholders")
+
+    def test_old_alert_on_setting_still_works(self):
+        cfg(ALERT_ON="bird"); self.assertEqual(b.target(), "bird")
+        cfg(ALERT_ON="bird", TARGET="squirrel"); self.assertEqual(b.target(), "squirrel")
 
     def test_alert_text(self):
-        t, m = b.alert_text({"bird": 0.95, "woodpecker": 0.92, "on_house": True, "species": "downy woodpecker"}, datetime(2026, 5, 1, 14, 5))
+        cfg()
+        t, m = b.alert_text({"match": 0.92, "on_house": True, "what": "downy woodpecker"}, datetime(2026, 5, 1, 14, 5))
         self.assertEqual(t, "Woodpecker on the house")
         self.assertEqual(m, "Woodpecker on the house at 2:05 PM (downy woodpecker, 92% sure).")
-        t, m = b.alert_text({"bird": 0.9, "woodpecker": 0.1, "on_house": False, "species": ""}, datetime(2026, 5, 1, 9, 0))
-        self.assertEqual((t, m), ("Bird by the house", "Bird by the house at 9:00 AM (90% sure)."))
+        cfg(TARGET="bird")
+        t, m = b.alert_text({"match": 0.9, "on_house": False, "what": "bird"}, datetime(2026, 5, 1, 9, 0))
+        self.assertEqual((t, m), ("Bird in view", "Bird in view at 9:00 AM (90% sure)."))
 
     def test_classify_request_and_reply(self):
         cfg(ANTHROPIC_API_KEY="k", LOCATION_HINT="East Texas")
-        reply = {"content": [{"type": "text", "text": '{"bird": 1, "woodpecker": 0.8, "on_house": true, "species": "red-bellied woodpecker"}'}]}
+        reply = {"content": [{"type": "text", "text": '{"match": 0.8, "on_house": true, "what": "red-bellied woodpecker"}'}]}
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())) as uo:
             v = b.classify(b"crop", frame_jpg=b"frame")
-        self.assertEqual(v["woodpecker"], 0.8)
+        self.assertEqual(v["match"], 0.8)
         req = uo.call_args[0][0]; body = json.loads(req.data)
         self.assertEqual([p["type"] for p in body["messages"][0]["content"]], ["image", "image", "text"])
         self.assertIn("in East Texas", body["messages"][0]["content"][2]["text"])
@@ -183,10 +200,10 @@ class ImageTests(unittest.TestCase):
         cfg()
         pic = b.alert_jpeg(self.frame, (900, 500, 940, 560, 0.5))
         self.assertEqual(Image.open(io.BytesIO(pic)).size, (1600, 900))
-        v = {"bird": 0.9, "woodpecker": 0.9, "on_house": True, "species": "flicker"}
+        v = {"match": 0.9, "on_house": True, "what": "flicker"}
         base = b.save_hit(pic, b"crop", (900, 500, 940, 560, 0.5), v, True, True)
-        self.assertTrue(base.endswith("-BIRD")); self.assertTrue(os.path.exists(base + "-frame.jpg"))
-        self.assertEqual(json.load(open(base + ".json"))["verdict"]["species"], "flicker")
+        self.assertTrue(base.endswith("-HIT")); self.assertTrue(os.path.exists(base + "-frame.jpg"))
+        self.assertEqual(json.load(open(base + ".json"))["verdict"]["what"], "flicker")
         base = b.save_hit(b"", b"crop", (1, 2, 3, 4, 0.5), None, False, False)
         self.assertFalse(os.path.exists(base + "-frame.jpg"))
 

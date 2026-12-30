@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Woodpecker / bird alert (runs as bird-alert.service on a stand-alone Ubuntu mini PC).
+"""Animal alert (runs as bird-alert.service on a stand-alone Ubuntu mini PC).
 
-Watches one camera pointed at the side of a house and sends a Pushover notification when a woodpecker
-(or, if ALERT_ON="bird", any bird) is on it. Stand-alone:
+Watches one camera and sends a Pushover notification when the animal named in TARGET shows up: "woodpecker"
+(the default, for a bird drilling holes in house siding), "bird", "squirrel", "raccoon" ... Stand-alone:
 it reads the camera's RTSP stream directly and needs nothing else on the network.
 
 Two stages, so it is cheap and quiet:
   1. MegaDetector (a wildlife detector) looks at a frame or two a second and answers "is there an animal?".
      Runs on the CPU.
-  2. Only when an animal is there, it is cropped out and sent to Claude (vision) to answer "bird? woodpecker?
+  2. Only when an animal is there, it is cropped out and sent to Claude (vision) to answer "is this a <TARGET>? is it
      on the house?". That is a few API calls per visit.
-Two matching verdicts inside a short window = alert. Then a cooldown, so one bird hammering away for ten
+Two matching verdicts inside a short window = alert. Then a cooldown, so one animal hanging around for ten
 minutes is one alert, not thirty. Every classified crop and verdict is kept in hits/ for tuning.
 
 Settings: /opt/bird-alert/bird-alert.env   State: /opt/bird-alert/state.json
@@ -47,9 +47,11 @@ DEFAULTS = {
     "CLASSIFY_EVERY_CALM": "30",     # ... after a confident "not what we are looking for" (squirrel on the gutter)
     "ALERT_TZ": "America/Chicago",   # time zone for messages, logs and hit file names
     "CLAUDE_MODEL": "claude-haiku-5-5",
-    "ALERT_ON": "woodpecker",        # "woodpecker" = only woodpeckers; "bird" = any bird
-    "REQUIRE_ON_HOUSE": "0",         # 1 = only alert when the bird is on the house itself (not flying past or in a tree)
-    "MIN_CONF": "0.7",               # Claude's confidence that it is a woodpecker (or a bird, with ALERT_ON="bird")
+    "TARGET": "woodpecker",          # what to alert on, in plain words: "woodpecker", "bird", "squirrel", "raccoon", ...
+    "TARGET_HINT": "",               # optional extra description to help tell it apart, e.g. "grey squirrel, bushy tail"
+    "SCENE": "the outside wall of a house",   # what the camera is looking at, in plain words
+    "REQUIRE_ON_HOUSE": "0",         # 1 = only alert when it is touching the house itself (not flying past or in a tree)
+    "MIN_CONF": "0.7",               # Claude's confidence that it is the TARGET
     "CLEAR_BELOW": "0.2",            # a verdict this low resets the confirmation count
     "CONFIRMATIONS": "2",            # matching verdicts needed ...
     "CONFIRM_WINDOW": "60",          # ... inside this many seconds
@@ -82,6 +84,7 @@ def load_cfg():
                 cfg[m.group(1)] = v
     for k in (*DEFAULTS, *SECRETS):  # real environment wins (handy for tests and one-off runs)
         if k in os.environ: cfg[k] = os.environ[k]
+    if cfg.get("ALERT_ON") and cfg["TARGET"] == DEFAULTS["TARGET"]: cfg["TARGET"] = cfg["ALERT_ON"]   # old name of the setting
     CFG.clear(); CFG.update(cfg)
     os.environ["TZ"] = cfg["ALERT_TZ"]; time.tzset()
     return cfg
@@ -261,37 +264,48 @@ def frame_jpeg(frame, max_side=1280, quality=80):
     im = Image.fromarray(frame); im.thumbnail((max_side, max_side))
     b = io.BytesIO(); im.save(b, "JPEG", quality=quality); return b.getvalue()
 
-# ---------- stage 2: woodpecker or not (Claude vision) ----------
+# ---------- stage 2: is it the target? (Claude vision) ----------
 PROMPT = (
-    "Two images from a fixed security camera watching the outside wall of a house{where}: first the camera's "
-    "view, then an enlarged crop of something a wildlife detector flagged. A woodpecker has been drilling holes "
-    "in this house's siding, and the owner wants to know when it is back. Decide whether the flagged thing is a "
-    "bird, and whether that bird is a woodpecker (any species, including flickers and sapsuckers).\n"
-    "Woodpecker cues: clings upright to a vertical surface (wall, trim, trunk) braced on a stiff tail; straight "
-    "chisel-shaped bill; often bold black-and-white barring or spots, a red patch on the head or nape; flickers "
-    "are brown with black spots and a black bib. Other birds perch across a ledge, gutter or wire rather than "
-    "clinging upright to a flat wall. Squirrels, cats, lizards, insects close to the lens, leaves, shadows and "
-    "people are not birds.\n"
-    "The bird may be small or blurry. Judge mostly from posture and where it is; when you cannot tell, give "
-    "middling numbers rather than guessing high. Answer with JSON only, no prose: "
-    '{{"bird": 0.0-1.0, "woodpecker": 0.0-1.0, "on_house": true|false, "species": "<best guess, or what it is if not a bird>"}} '
-    "where bird and woodpecker are your probabilities, and on_house is true only if it is touching the house itself."
+    "Two images from a fixed security camera watching {scene}{where}: first the camera's view, then an enlarged "
+    "crop of something a wildlife detector flagged. The owner wants to be told when this is in view: {target}. "
+    "Decide whether the flagged thing is that ({target}).\n"
+    "{cues}"
+    "The detector also flags pets, people, insects close to the lens, leaves, shadows and furniture; those only "
+    "count if they are what the owner asked for. The subject may be small or blurry. Judge from shape, posture "
+    "and where it is; when you cannot tell, give a middling number rather than guessing high. Answer with JSON "
+    'only, no prose: {{"match": 0.0-1.0, "on_house": true|false, "what": "<what it is, as specifically as you can tell>"}} '
+    "where match is your probability that it is: {target}; and on_house is true only if it is touching the "
+    "house or building itself."
 )
+CUES = {  # extra help for targets that are easy to confuse; matched as a word inside TARGET
+    "woodpecker": "Woodpeckers include flickers and sapsuckers. Cues: clings upright to a vertical surface (wall, "
+                  "trim, trunk) braced on a stiff tail; straight chisel-shaped bill; often bold black-and-white "
+                  "barring or spots and a red patch on the head or nape; flickers are brown with black spots and a "
+                  "black bib. Other birds perch across a ledge, gutter or wire rather than clinging upright to a "
+                  "flat wall.\n",
+    "bird": "Any wild or domestic bird of any species counts.\n",
+    "hog": "Feral hog cues: short legs, barrel body, massive head and shoulders with almost no neck, long snout, "
+           "straight hanging tail, usually in a group. Deer (long thin legs, long neck, large ears) are not hogs.\n",
+}
+
+def target():
+    return (CFG.get("TARGET") or "woodpecker").strip().lower()
 
 def build_prompt():
-    hint = CFG.get("LOCATION_HINT", "").strip()
-    return PROMPT.format(where=f" in {hint}" if hint else "")
+    t = target(); hint = CFG.get("LOCATION_HINT", "").strip(); extra = CFG.get("TARGET_HINT", "").strip()
+    cues = "".join(v for k, v in CUES.items() if re.search(rf"\b{k}s?\b", t))
+    if extra: cues += f"The owner describes it like this: {extra}\n"
+    return PROMPT.format(scene=CFG.get("SCENE") or "a yard", where=f" in {hint}" if hint else "", target=t, cues=cues)
 
 def parse_verdict(text):
-    """Claude's reply text -> dict(bird, woodpecker, on_house, species), or None if there is no usable JSON."""
+    """Claude's reply text -> dict(match, on_house, what), or None if there is no usable JSON."""
     m = re.search(r"\{.*\}", text, re.S)
     if not m: return None
     try: v = json.loads(m.group(0))
     except Exception: return None
-    num = lambda x: min(1.0, max(0.0, float(x))) if isinstance(x, (int, float)) else 0.0
-    bird = num(v.get("bird"))
-    return {"bird": bird, "woodpecker": min(bird, num(v.get("woodpecker"))),   # it cannot be more woodpecker than bird
-            "on_house": bool(v.get("on_house")), "species": str(v.get("species", ""))[:60]}
+    if not isinstance(v, dict): return None
+    num = lambda x: min(1.0, max(0.0, float(x))) if isinstance(x, (int, float)) and not isinstance(x, bool) else 0.0
+    return {"match": num(v.get("match")), "on_house": bool(v.get("on_house")), "what": str(v.get("what", ""))[:60]}
 
 def classify(jpeg, model=None, api_key=None, frame_jpg=None):
     """Ask Claude about one crop (plus the camera view for context). Returns the parse_verdict dict or None."""
@@ -322,7 +336,7 @@ def score(v):
     """How sure we are that this is the thing to alert on (0 when there is no verdict)."""
     if not v: return 0.0
     if CFG.get("REQUIRE_ON_HOUSE") == "1" and not v["on_house"]: return 0.0
-    return v["bird"] if CFG.get("ALERT_ON", "woodpecker").lower() == "bird" else v["woodpecker"]
+    return v["match"]
 
 # ---------- pushover ----------
 def _multipart(fields, file_field=None, file_bytes=None, filename="bird.jpg"):
@@ -367,7 +381,7 @@ def pushover(title, message, jpeg=None, priority=None, admin=False):
 
 # ---------- the decision logic (pure, so it is testable) ----------
 class AlertLogic:
-    """Feed it scores (0..1 that the target bird is there); it says when to alert.
+    """Feed it scores (0..1 that the target is there); it says when to alert.
     Confirmations inside a window, then a cooldown. A score at or below clear_below resets the count."""
     def __init__(self, confirmations, window, cooldown, min_conf, now=time.time, clear_below=0.2):
         self.n, self.window, self.cooldown, self.min_conf, self.now = confirmations, window, cooldown, min_conf, now
@@ -401,17 +415,16 @@ class FeedWatch:
 def alert_text(v, now=None):
     """(title, message) for the notification."""
     when = (now or datetime.now()).strftime("%-I:%M %p")
-    what = "Woodpecker" if v["woodpecker"] >= 0.5 else "Bird"
-    where = "on the house" if v["on_house"] else "by the house"
-    pct = int(round(max(v["woodpecker"], 0) * 100)) if what == "Woodpecker" else int(round(v["bird"] * 100))
-    sp = v.get("species", "").strip()
-    return f"{what} {where}", f"{what} {where} at {when}" + (f" ({sp}, {pct}% sure)." if sp else f" ({pct}% sure).")
+    what = target().capitalize(); where = "on the house" if v["on_house"] else "in view"
+    seen = v.get("what", "").strip(); pct = int(round(v["match"] * 100))
+    detail = f"{seen}, {pct}% sure" if seen and seen.lower() != target() else f"{pct}% sure"
+    return f"{what} {where}", f"{what} {where} at {when} ({detail})."
 
 # ---------- hits folder ----------
 def save_hit(frame_jpg, crop_jpg, box, verdict, alerted, hit):
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     day = HITS + "/" + ts[:8]; os.makedirs(day, exist_ok=True)
-    base = f"{day}/{ts}-{'BIRD' if hit else 'other'}"
+    base = f"{day}/{ts}-{'HIT' if hit else 'other'}"
     with open(base + "-crop.jpg", "wb") as fh: fh.write(crop_jpg)
     if frame_jpg:
         with open(base + "-frame.jpg", "wb") as fh: fh.write(frame_jpg)
@@ -442,7 +455,7 @@ def run():
     os.makedirs(HITS, exist_ok=True)
     st = load_json(STATE, {}) or {}
     st.update({"started": datetime.now(timezone.utc).isoformat(), "frames": 0, "animal_frames": 0,
-               "classified": 0, "birds": st.get("birds", 0), "alerts": st.get("alerts", 0),
+               "classified": 0, "target": target(), "matches": st.get("matches", 0), "alerts": st.get("alerts", 0),
                "last_alert": st.get("last_alert"), "last_animal": st.get("last_animal"), "last_verdict": None})
     logic = AlertLogic(i("CONFIRMATIONS"), f("CONFIRM_WINDOW"), f("COOLDOWN"), f("MIN_CONF"), clear_below=f("CLEAR_BELOW"))
     if st.get("last_alert_ts"): logic.last_alert = float(st["last_alert_ts"])  # keep cooldown across restarts
@@ -454,7 +467,7 @@ def run():
     min_area = f("DET_MIN_AREA") * roi_area; max_area = f("DET_MAX_AREA") * roi_area
     last_classify = 0.0; last_state = 0.0; last_prune = 0.0; api_fail = 0; api_pause_until = 0.0; every = f("CLASSIFY_EVERY")
     if not CFG.get("ANTHROPIC_API_KEY"): log("no ANTHROPIC_API_KEY yet: animals are detected and saved, but not classified")
-    log(f"watching for {CFG['ALERT_ON']}s: watch area {rx2 - rx1}x{ry2 - ry1} px, confirm {CFG['CONFIRMATIONS']}x in "
+    log(f"watching for: {target()}; watch area {rx2 - rx1}x{ry2 - ry1} px, confirm {CFG['CONFIRMATIONS']}x in "
         f"{CFG['CONFIRM_WINDOW']}s, cooldown {CFG['COOLDOWN']}s, hours {CFG['ACTIVE_HOURS'] or 'all day'}, dry_run={CFG['DRY_RUN']}")
     while True:
         full = src.read()
@@ -481,7 +494,7 @@ def run():
         if now - last_classify < every or now < api_pause_until: continue
         last_classify = now
         have_key = bool(CFG.get("ANTHROPIC_API_KEY"))
-        # ask about each animal in view (up to 3, most confident first) and keep the best answer: the woodpecker
+        # ask about each thing in view (up to 3, most confident first) and keep the best answer: the target
         # is rarely the biggest thing in the picture
         best = None
         for box in sorted(boxes, key=lambda b: -b[4])[:3]:
@@ -502,9 +515,8 @@ def run():
         # a confident "nothing to see" slows the checks while that animal hangs around
         every = f("CLASSIFY_EVERY_CALM") if (s is not None and s <= f("CLEAR_BELOW")) else f("CLASSIFY_EVERY")
         st["last_verdict"] = v
-        if v: log(f"animal det={box[4]:.2f} -> {v['species']!r} bird={v['bird']:.2f} woodpecker={v['woodpecker']:.2f} "
-                  f"on_house={v['on_house']} score={s:.2f}")
-        if hit: st["birds"] += 1
+        if v: log(f"animal det={box[4]:.2f} -> {v['what']!r} match={v['match']:.2f} on_house={v['on_house']} score={s:.2f}")
+        if hit: st["matches"] += 1
         pic = alert_jpeg(frame, box) if (alert or hit) else b""
         base = save_hit(pic, crop, box, v, alert, hit)
         if alert:
@@ -550,7 +562,7 @@ def main(argv):
         rest = argv[argv.index("--test-push") + 1:]
         pr = int(rest[0]) if rest and rest[0].lstrip("-").isdigit() else 0
         CFG["DRY_RUN"] = "0"
-        ok = pushover("Bird alert test", "If you can read this, woodpecker alerts can reach this phone.", priority=pr)
+        ok = pushover("Bird alert test", f"If you can read this, {target()} alerts can reach this phone.", priority=pr)
         sys.exit(0 if ok else 1)
     if "--snapshot" in argv: snapshot("push" in argv); return
     if "--image" in argv: test_image(argv[argv.index("--image") + 1]); return
