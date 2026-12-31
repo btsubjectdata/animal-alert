@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Animal alert (runs as bird-alert.service on a stand-alone Ubuntu mini PC).
+"""Animal alert (runs as animal-alert.service on a stand-alone Ubuntu mini PC).
 
 Watches one camera and sends a Pushover notification when the animal named in TARGET shows up: "woodpecker"
 (the default, for a bird drilling holes in house siding), "bird", "squirrel", "raccoon" ... Stand-alone:
@@ -13,24 +13,24 @@ Two stages, so it is cheap and quiet:
 Two matching verdicts inside a short window = alert. Then a cooldown, so one animal hanging around for ten
 minutes is one alert, not thirty. Every classified crop and verdict is kept in hits/ for tuning.
 
-Settings: /opt/bird-alert/bird-alert.env   State: /opt/bird-alert/state.json
+Settings: /opt/animal-alert/animal-alert.env   State: /opt/animal-alert/state.json
 Secrets (Pushover, Anthropic key, the camera's RTSP token) are never printed or logged.
 
-CLI:  bird_alert.py                    run the service
-      bird_alert.py --test-push [p]    send a test notification (priority p, default 0) and exit
-      bird_alert.py --snapshot [push]  save one frame (watch area outlined) to snapshot.jpg; "push" also sends it
-      bird_alert.py --image FILE       run both stages on one image (jpg/png) and print the verdict
-      bird_alert.py --status           print state.json
+CLI:  animal_alert.py                    run the service
+      animal_alert.py --test-push [p]    send a test notification (priority p, default 0) and exit
+      animal_alert.py --snapshot [push]  save one frame (watch area outlined) to snapshot.jpg; "push" also sends it
+      animal_alert.py --image FILE       run both stages on one image (jpg/png) and print the verdict
+      animal_alert.py --status           print state.json
 """
 import base64, io, json, os, re, subprocess, sys, threading, time, uuid, urllib.request, urllib.error
 from collections import deque
 from datetime import datetime, timezone
 
-D = os.environ.get("BIRD_DIR", "/opt/bird-alert")
-ENV_FILE = os.environ.get("BIRD_ALERT_ENV", f"{D}/bird-alert.env")
-# Extra cameras: each runs as its own service (bird-alert@NAME) with BIRD_CAMERA=NAME. It reads the main settings
+D = os.environ.get("ANIMAL_DIR", "/opt/animal-alert")
+ENV_FILE = os.environ.get("ANIMAL_ALERT_ENV", f"{D}/animal-alert.env")
+# Extra cameras: each runs as its own service (animal-alert@NAME) with ANIMAL_CAMERA=NAME. It reads the main settings
 # file first and then cameras/NAME.env on top, so a camera file only holds what differs (SOURCE_URL, ROI, TARGET ...).
-CAM = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("BIRD_CAMERA", ""))
+CAM = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("ANIMAL_CAMERA", ""))
 CAM_ENV = f"{D}/cameras/{CAM}.env" if CAM else ""
 HITS = f"{D}/hits/{CAM}" if CAM else f"{D}/hits"
 STATE = f"{D}/state-{CAM}.json" if CAM else f"{D}/state.json"
@@ -49,6 +49,7 @@ DEFAULTS = {
     "DET_MIN_CONF": "0.2",           # MegaDetector animal confidence to bother classifying
     "DET_MIN_AREA": "0.0005",        # ignore things smaller than this fraction of the watch area (insects)
     "DET_MAX_AREA": "0.2",           # ... and bigger than this fraction (people, dogs, cars); a bird on a wall is small
+    "IGNORE_SAME_SPOT": "600",       # after Claude says "nothing there", skip that same spot for this many seconds (0 = off)
     "CLASSIFY_EVERY": "4",           # seconds between Claude calls while an animal stays in frame
     "CLASSIFY_EVERY_CALM": "30",     # ... after a confident "not what we are looking for" (squirrel on the gutter)
     "ALERT_TZ": "America/Chicago",   # time zone for messages, logs and hit file names
@@ -265,7 +266,7 @@ def crop_jpeg(frame, box, pad=0.6, min_side=384, max_side=768, quality=88):
     b = io.BytesIO(); im.save(b, "JPEG", quality=quality); return b.getvalue()
 
 def alert_jpeg(frame, box, quality=82):
-    """The notification picture: the watch area with a yellow box around the bird and an enlarged inset of it."""
+    """The notification picture: the watch area with a yellow box around the animal and an enlarged inset of it."""
     from PIL import Image, ImageDraw
     im = Image.fromarray(frame).convert("RGB"); d = ImageDraw.Draw(im); w, h = im.size
     x1, y1, x2, y2 = [int(v) for v in box[:4]]
@@ -276,7 +277,7 @@ def alert_jpeg(frame, box, quality=82):
         crop = im.crop((max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad)))
         side = int(min(w, h) * 0.45); k = min(side / crop.width, side / crop.height)
         crop = crop.resize((max(1, int(crop.width * k)), max(1, int(crop.height * k))), Image.LANCZOS)
-        # put the inset in whichever top corner is further from the bird
+        # put the inset in whichever top corner is further from the animal
         ix = 12 if (x1 + x2) / 2 > w / 2 else w - crop.width - 12
         d.rectangle([ix - 4, 8, ix + crop.width + 4, 12 + crop.height + 4], fill=(0, 0, 0), outline=(255, 210, 0), width=3)
         im.paste(crop, (ix, 12))
@@ -391,7 +392,7 @@ def score(v):
     return v["match"]
 
 # ---------- pushover ----------
-def _multipart(fields, file_field=None, file_bytes=None, filename="bird.jpg"):
+def _multipart(fields, file_field=None, file_bytes=None, filename="animal.jpg"):
     b = uuid.uuid4().hex; out = b""
     for k, v in fields.items():
         out += f"--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
@@ -449,6 +450,28 @@ class AlertLogic:
         self.hits.append(t)
         if len(self.hits) < self.n or t - self.last_alert < self.cooldown: return False
         self.last_alert = t; self.hits.clear(); return True
+
+def iou(a, b):
+    """How much two boxes overlap, 0..1."""
+    w = min(a[2], b[2]) - max(a[0], b[0]); h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0: return 0.0
+    inter = w * h
+    return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
+
+class SpotMemory:
+    """Remembers places where the classifier just said "nothing there" (a picnic table the detector keeps
+    flagging), so the same box is not sent again every few seconds. A real animal arriving at that place makes a
+    box of a different size or position, which does not match and is sent as usual."""
+    def __init__(self, seconds, now=time.time, overlap=0.6):
+        self.seconds, self.now, self.overlap = seconds, now, overlap; self.spots = []
+
+    def reject(self, box):
+        if self.seconds > 0: self.spots.append((tuple(box[:4]), self.now() + self.seconds))
+
+    def fresh(self, boxes):
+        """The boxes that are not a recently rejected spot."""
+        t = self.now(); self.spots = [s for s in self.spots if s[1] > t]
+        return [b for b in boxes if all(iou(b, s[0]) < self.overlap for s in self.spots)]
 
 class FeedWatch:
     """Says "down" once when the feed has been gone for `after` seconds, and "back" once when it returns."""
@@ -514,7 +537,7 @@ def run():
                "last_alert": st.get("last_alert"), "last_animal": st.get("last_animal"), "last_verdict": None})
     logic = AlertLogic(i("CONFIRMATIONS"), f("CONFIRM_WINDOW"), f("COOLDOWN"), f("MIN_CONF"), clear_below=f("CLEAR_BELOW"))
     if st.get("last_alert_ts"): logic.last_alert = float(st["last_alert_ts"])  # keep cooldown across restarts
-    feed = FeedWatch(f("FEED_DOWN_MIN") * 60)
+    feed = FeedWatch(f("FEED_DOWN_MIN") * 60); spots = SpotMemory(f("IGNORE_SAME_SPOT"))
     det = Detector(CFG["DET_MODEL"], i("DET_IMGSZ")); det.load()
     src = FrameSource(CFG["SOURCE_URL"], f("FPS"), i("FRAME_W"), i("FRAME_H")); src.start()
     rx1, ry1, rx2, ry2 = roi_pixels(CFG["ROI"], src.w, src.h)
@@ -546,6 +569,8 @@ def run():
         boxes = [b for b in boxes if b[4] >= f("DET_MIN_CONF") and min_area <= (b[2] - b[0]) * (b[3] - b[1]) <= max_area]
         if not boxes: every = f("CLASSIFY_EVERY"); continue   # nothing there: the next visitor gets the fast cadence
         st["animal_frames"] += 1; st["last_animal"] = datetime.now().isoformat(timespec="seconds")
+        boxes = spots.fresh(boxes)
+        if not boxes: continue   # only places Claude has just called empty
         if now - last_classify < every or now < api_pause_until: continue
         last_classify = now
         have_key = bool(CFG.get("ANTHROPIC_API_KEY"))
@@ -556,6 +581,7 @@ def run():
             crop = crop_jpeg(frame, box)
             v, calls = judge(crop, frame_jpeg(frame, max_side=1024, quality=70)) if have_key else (None, 0)
             st["classified"] += calls
+            if v and score(v) <= f("CLEAR_BELOW"): spots.reject(box)
             if best is None or score(v) > score(best[2]): best = (box, crop, v)
             if not have_key or score(v) >= f("MIN_CONF"): break
         box, crop, v = best
@@ -618,7 +644,7 @@ def main(argv):
         rest = argv[argv.index("--test-push") + 1:]
         pr = int(rest[0]) if rest and rest[0].lstrip("-").isdigit() else 0
         CFG["DRY_RUN"] = "0"
-        ok = pushover("Bird alert test", f"If you can read this, {target()} alerts can reach this phone.", priority=pr)
+        ok = pushover("Animal alert test", f"If you can read this, {target()} alerts can reach this phone.", priority=pr)
         sys.exit(0 if ok else 1)
     if "--snapshot" in argv: snapshot("push" in argv); return
     if "--image" in argv: test_image(argv[argv.index("--image") + 1]); return

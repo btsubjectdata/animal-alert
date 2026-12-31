@@ -1,8 +1,8 @@
-# Bird Detector
+# Animal Alert
 
 Sends a phone notification (Pushover, iPhone or Android) when the animal you name shows up on a camera. It was
 built for a **woodpecker** drilling holes in the side of a house, and that is the default, but the animal is one
-setting: `sudo bird target bird`, `sudo bird target squirrel`, `sudo bird target raccoon`. It runs on a small
+setting: `sudo animal target bird`, `sudo animal target squirrel`, `sudo animal target raccoon`. It runs on a small
 Ubuntu mini PC and watches one camera. Anything that is not the target does not set it off.
 
 The design follows a feral hog detector that has been running on a farm trap camera: a local wildlife detector
@@ -27,10 +27,12 @@ camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Cl
    When the answer is yes, a larger Claude model is asked the same question as a **second opinion**, and its
    answer stands. (The small model sometimes sees a bird in a dead leaf; the larger one does not, and it is only
    asked on would-be alerts.)
+   When the answer is "nothing there" (the detector likes picnic tables), that exact spot is skipped for the next
+   ten minutes, so a false trigger costs one question, not one every few seconds.
 4. **Two matching verdicts** (85% or more) inside **60 seconds** make one **Pushover notification** with a
    picture: yellow box around the bird and an enlarged inset. Then a **10 minute cooldown**, so one bird
    hammering away is one alert, not thirty.
-5. Every classified crop and verdict is kept in `/opt/bird-alert/hits/<date>/` for 30 days, so misses and false
+5. Every classified crop and verdict is kept in `/opt/animal-alert/hits/<date>/` for 30 days, so misses and false
    alarms can be reviewed and the settings tuned.
 6. If the camera feed disappears for 10 minutes, the **admin** (not the homeowner) gets a note, and another when
    it comes back.
@@ -38,14 +40,14 @@ camera (RTSP)  ──1 fps──▶  MegaDetector v6  ──animal?──▶  Cl
 ## Choosing the animal
 
 ```bash
-sudo bird target                # show the current target
-sudo bird target woodpecker     # only woodpeckers (the default)
-sudo bird target bird           # any bird
-sudo bird target grey squirrel  # anything you can name in plain words
-sudo bird target woodpecker, squirrel, raccoon   # several at once, separated by commas
+sudo animal target                # show the current target
+sudo animal target woodpecker     # only woodpeckers (the default)
+sudo animal target bird           # any bird
+sudo animal target grey squirrel  # anything you can name in plain words
+sudo animal target woodpecker, squirrel, raccoon   # several at once, separated by commas
 ```
 
-With several targets, the alert says which one it saw. That changes `TARGET` in `/opt/bird-alert/bird-alert.env` and restarts the service. Two optional settings in the
+With several targets, the alert says which one it saw. That changes `TARGET` in `/opt/animal-alert/animal-alert.env` and restarts the service. Two optional settings in the
 same file help with accuracy: `TARGET_HINT` (describe the animal, for example "small brown bat") and `SCENE` (what
 the camera looks at, for example "a chicken coop door"). Woodpeckers, birds and feral hogs have built-in
 identification cues; for anything else Claude goes by the name and your hint.
@@ -55,15 +57,15 @@ than that fraction of the watch area. `DET_MAX_AREA="1"` switches the size limit
 
 ## More than one camera
 
-One mini PC can watch several cameras. The first camera is the one in `bird-alert.env`. Each extra camera gets a
+One mini PC can watch several cameras. The first camera is the one in `animal-alert.env`. Each extra camera gets a
 short name and its own small settings file, and runs as its own service:
 
 ```bash
-sudo bird camera add garage          # creates /opt/bird-alert/cameras/garage.env and starts bird-alert@garage
-sudo bird -c garage edit             # set SOURCE_URL (and ROI, CAMERA_NAME, TARGET if different); DRY_RUN="0" when happy
-sudo bird -c garage snapshot push    # check the view and the watch area
-sudo bird camera                     # list cameras
-sudo bird camera remove garage
+sudo animal camera add garage          # creates /opt/animal-alert/cameras/garage.env and starts animal-alert@garage
+sudo animal -c garage edit             # set SOURCE_URL (and ROI, CAMERA_NAME, TARGET if different); DRY_RUN="0" when happy
+sudo animal -c garage snapshot push    # check the view and the watch area
+sudo animal camera                     # list cameras
+sudo animal camera remove garage
 ```
 
 An extra camera uses the keys, recipients and timings from the main file and overrides only what its own file
@@ -86,7 +88,7 @@ using the detector (about a tenth of a second per frame), so a small mini PC han
 
 This repository is public. It contains **no** keys, tokens, camera addresses or remote-access credentials, and
 none should ever be committed. Everything secret lives in one file on the mini PC,
-`/opt/bird-alert/bird-alert.env` (readable only by the service account). `.gitignore` blocks `*.env`, key files
+`/opt/animal-alert/animal-alert.env` (readable only by the service account). `.gitignore` blocks `*.env`, key files
 and the runtime folders. Tailscale sign-in happens in a browser, so there is nothing to store for it.
 
 ## Install
@@ -95,26 +97,26 @@ On the mini PC (keyboard and screen, or SSH from the same network):
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git
-git clone https://github.com/btsubjectdata/birdalert.git ~/birdalert
-sudo bash ~/birdalert/install.sh
-sudo bash ~/birdalert/remote-access.sh        # remote access, see below
+git clone https://github.com/btsubjectdata/animal-alert.git ~/animal-alert
+sudo bash ~/animal-alert/install.sh
+sudo bash ~/animal-alert/remote-access.sh        # remote access, see below
 ```
 
-The installer creates a `birdalert` service account, a Python environment in `/opt/bird-alert/venv` (about
-1 GB), downloads the MegaDetector weights, and starts the `bird-alert` service in **dry run** (it detects and
+The installer creates a `animalalert` service account, a Python environment in `/opt/animal-alert/venv` (about
+1 GB), downloads the MegaDetector weights, and starts the `animal-alert` service in **dry run** (it detects and
 logs, but sends nothing). Then:
 
-1. `sudo bird edit` and fill in:
+1. `sudo animal edit` and fill in:
    - `SOURCE_URL` - the camera stream (next section)
-   - `PUSHOVER_TOKEN` - pushover.net → *Create an Application/API Token* (name it "Bird Detector")
+   - `PUSHOVER_TOKEN` - pushover.net → *Create an Application/API Token* (name it "Animal Alert")
    - `PUSHOVER_USER` - the homeowner's User Key. Several keys separated by commas work, so you can get the
      alerts too while testing.
    - `PUSHOVER_ADMIN_USER` - your own User Key, for "camera feed down" notes and snapshots
    - `ANTHROPIC_API_KEY` - console.anthropic.com → API keys
-2. `sudo bird snapshot push` - grabs one frame and sends it to your phone, with the watch area outlined.
+2. `sudo animal snapshot push` - grabs one frame and sends it to your phone, with the watch area outlined.
 3. Set `ROI` so the outline covers the wall the bird attacks (see Tuning), and repeat step 2 until it does.
-4. `sudo bird test` - test notification to the alert recipients.
-5. `sudo bird edit`, set `DRY_RUN="0"`. It is live.
+4. `sudo animal test` - test notification to the alert recipients.
+5. `sudo animal edit`, set `DRY_RUN="0"`. It is live.
 
 ### The camera address (UniFi Protect)
 
@@ -137,7 +139,7 @@ it like one.
 
 **Moving to the house.** The stand-up camera and the homeowner's camera are different cameras on different
 consoles, so the address changes. At the house: plug the mini PC into his network, enable RTSP on *his* camera in
-*his* Protect, then from home run `sudo bird edit`, paste the new `SOURCE_URL`, and `sudo bird snapshot push` to
+*his* Protect, then from home run `sudo animal edit`, paste the new `SOURCE_URL`, and `sudo animal snapshot push` to
 check the view and redo `ROI`. Nothing else changes.
 
 ## Remote access
@@ -147,7 +149,7 @@ to your private Tailscale network, so it works behind the homeowner's router wit
 changes to his network**, and nothing is reachable from the open internet.
 
 ```bash
-sudo bash ~/birdalert/remote-access.sh birdbox      # prints a sign-in link; open it and sign in to YOUR Tailscale account
+sudo bash ~/animal-alert/remote-access.sh birdbox      # prints a sign-in link; open it and sign in to YOUR Tailscale account
 ```
 
 Then, with Tailscale on your own computer:
@@ -167,36 +169,40 @@ Do these once, before the box leaves your house:
 The script also stops the PC from sleeping and turns on automatic security updates.
 
 **Editing code from home.** Either VS Code with the *Remote - SSH* extension pointed at `youruser@birdbox`, or
-change the code in GitHub and run `sudo bird update` on the box, which pulls and restarts.
+change the code in GitHub and run `sudo animal update` on the box, which pulls and restarts.
 
 ## Day to day
 
 | Command | What |
 |---|---|
-| `sudo bird` | service state, Tailscale state, counters, last lines of the log |
-| `sudo bird log` | follow the log |
-| `sudo bird hits` | today's detections (crop + verdict per visit, in `/opt/bird-alert/hits/`) |
-| `sudo bird snapshot [push]` | one camera frame with the watch area outlined, saved to `/opt/bird-alert/snapshot.jpg`; `push` sends it to the admin phone |
-| `sudo bird image photo.jpg` | run both stages on one picture |
-| `sudo bird test [0\|1\|2]` | test notification at that priority |
-| `sudo bird target [name]` | show or change the animal to alert on |
-| `sudo bird edit` | edit the settings and restart |
-| `sudo bird update` | pull the latest code, reinstall, restart |
-| `sudo bird camera [add\|remove NAME]` | list, add or remove extra cameras |
-| `sudo bird -c NAME <command>` | run any of the above for an extra camera |
+| `sudo animal` | service state, Tailscale state, counters, last lines of the log |
+| `sudo animal log` | follow the log |
+| `sudo animal hits` | today's detections (crop + verdict per visit, in `/opt/animal-alert/hits/`) |
+| `sudo animal snapshot [push]` | one camera frame with the watch area outlined, saved to `/opt/animal-alert/snapshot.jpg`; `push` sends it to the admin phone |
+| `sudo animal image photo.jpg` | run both stages on one picture |
+| `sudo animal test [0\|1\|2]` | test notification at that priority |
+| `sudo animal target [name]` | show or change the animal to alert on |
+| `sudo animal edit` | edit the settings and restart |
+| `sudo animal update` | pull the latest code, reinstall, restart |
+| `sudo animal camera [add\|remove NAME]` | list, add or remove extra cameras |
+| `sudo animal -c NAME <command>` | run any of the above for an extra camera |
 
-Log: `/opt/bird-alert/logs/bird-alert.log` (rotated weekly).
+Log: `/opt/animal-alert/logs/animal-alert.log` (rotated weekly).
+
+The command used to be called `bird`, and that name still works. An install made under the project's old name
+(`/opt/bird-alert`) is moved to the new names, with its settings and pictures, the next time `install.sh` or
+`sudo bird update` runs.
 
 ## Tuning
 
-All in `/opt/bird-alert/bird-alert.env` (`sudo bird edit`); `bird-alert.env.example` lists every setting.
+All in `/opt/animal-alert/animal-alert.env` (`sudo animal edit`); `animal-alert.env.example` lists every setting.
 
 | Symptom | Change |
 |---|---|
 | Bird is tiny in the picture, gets missed | Tighten `ROI` around the wall. `ROI="0.3,0.2,0.8,0.9"` means from 30% to 80% across and 20% to 90% down. Or `DET_IMGSZ="1280"`. Best of all, zoom or move the camera. |
 | Missed a quick visit | `CONFIRMATIONS="1"` |
 | Alerts for birds in a tree, not on the wall | `REQUIRE_ON_HOUSE="1"`, or tighten `ROI` |
-| Wants to know about every bird | `sudo bird target bird` |
+| Wants to know about every bird | `sudo animal target bird` |
 | False alarms | raise `MIN_CONF` to 0.9 or `DET_MIN_CONF` to 0.35; look in `hits/` to see what Claude said |
 | Too many alerts for one visit | raise `COOLDOWN` (seconds) |
 | Needs to be impossible to miss | `PUSHOVER_PRIORITY="2"` repeats until acknowledged and overrides Do Not Disturb |
@@ -206,12 +212,12 @@ All in `/opt/bird-alert/bird-alert.env` (`sudo bird edit`); `bird-alert.env.exam
 ## Tests
 
 ```bash
-python3 -m unittest -v tests/test_bird_alert.py
+python3 -m unittest -v tests/test_animal_alert.py
 ```
 
 Covers the confirm/cooldown logic, feed-down notices, settings parsing, the watch area and active hours, Claude
 reply parsing, the Pushover payload, pictures and ffmpeg frame reading. They need only `numpy` and `pillow`. The
-detector model and the two online services are exercised on the box by `install.sh`, `bird image` and `bird test`.
+detector model and the two online services are exercised on the box by `install.sh`, `animal image` and `animal test`.
 
 ## Ideas for later
 

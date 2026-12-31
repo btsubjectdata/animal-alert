@@ -1,0 +1,23 @@
+[Unit]
+Description=Animal alert, extra camera %i (MegaDetector + Claude -> Pushover)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=animalalert
+Group=animalalert
+Environment=HOME=/opt/animal-alert
+Environment=ANIMAL_CAMERA=%i
+Environment=TORCH_HOME=/opt/animal-alert/models
+Environment=YOLO_CONFIG_DIR=/opt/animal-alert/models
+Environment=OMP_WAIT_POLICY=PASSIVE
+WorkingDirectory=/opt/animal-alert/app
+ExecStart=/opt/animal-alert/venv/bin/python /opt/animal-alert/app/animal_alert.py
+Restart=always
+RestartSec=15
+Nice=5
+StandardOutput=append:/opt/animal-alert/logs/animal-alert-%i.log
+StandardError=append:/opt/animal-alert/logs/animal-alert-%i.log
+
+[Install]
+WantedBy=multi-user.target

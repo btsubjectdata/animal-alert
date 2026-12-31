@@ -1,6 +1,6 @@
 # runtime files and secrets (never commit)
 *.env
-!bird-alert.env.example
+!animal-alert.env.example
 hits/
 models/
 venv/
